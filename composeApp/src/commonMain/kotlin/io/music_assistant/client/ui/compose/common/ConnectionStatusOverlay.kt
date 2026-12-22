@@ -30,6 +30,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.data.MainDataSource
+import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.ui.Timings
 import io.music_assistant.client.ui.compose.common.BannerState.NoNetwork
 import io.music_assistant.client.ui.compose.common.BannerState.Reconnecting
@@ -41,6 +42,7 @@ import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.banner_no_network
 import musicassistantclient.composeapp.generated.resources.banner_reconnecting
 import musicassistantclient.composeapp.generated.resources.common_cancel
+import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.reconnect_dialog_message
 import musicassistantclient.composeapp.generated.resources.reconnect_dialog_stop
 import org.jetbrains.compose.resources.stringResource
@@ -64,6 +66,24 @@ fun ConnectionStatusOverlay(
     }.collectAsStateWithLifecycle(initialValue = false)
 
     val bannerState = reconnectionBannerState(sessionState)
+
+    // The same banner tells that a play is being asked again (attempt 2 or 3).
+    val playAttempt by remember(dataSource) {
+        dataSource.playersData
+            .map { state -> state.dataOrNull?.firstOrNull { it.isLocal }?.playAttempt ?: 0 }
+            .distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = 0)
+    AnimatedVisibility(
+        visible = playAttempt > 1 && bannerState == null,
+        enter = expandVertically(),
+        exit = shrinkVertically(),
+    ) {
+        StatusBanner(
+            text = stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS),
+            onCancel = null,
+            modifier = modifier,
+        )
+    }
 
     // Delay visibility to not spam in cases reconnecting is fast
     var isVisible by remember { mutableStateOf(false) }
@@ -127,7 +147,7 @@ internal fun reconnectionBannerState(sessionState: SessionState): BannerState? =
 @Composable
 private fun StatusBanner(
     text: String,
-    onCancel: () -> Unit,
+    onCancel: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -156,14 +176,16 @@ private fun StatusBanner(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                 )
             }
-            TextButton(
-                onClick = onCancel,
-            ) {
-                Text(
-                    text = stringResource(Res.string.common_cancel),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
-                )
+            if (onCancel != null) {
+                TextButton(
+                    onClick = onCancel,
+                ) {
+                    Text(
+                        text = stringResource(Res.string.common_cancel),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
+                }
             }
         }
     }

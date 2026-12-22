@@ -3,9 +3,11 @@ package io.music_assistant.client.data.play
 import co.touchlab.kermit.Logger
 import io.music_assistant.client.api.Request
 import io.music_assistant.client.api.ServiceClient
+import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.client.RepeatMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * The single sender of `player_queues/play_media`, for every surface (screens, Android Auto,
@@ -63,9 +66,18 @@ class PlayDispatcher(
     /** The queue of every request [play] accepts, once per request, coalesced or not. */
     val accepted: SharedFlow<String> = _accepted
 
+    /** The last request of each queue, to start the same media again after the server lost the queue. */
+    private val lastRequests = MutableStateFlow<Map<String, PlayRequest>>(emptyMap())
+
+    fun lastRequest(queueId: String): PlayRequest? = lastRequests.value[queueId]
+
     /** Enqueues synchronously, so taps keep their order whatever thread the worker runs on. */
     fun play(request: PlayRequest) {
         val queueId = request.queueOrPlayerId
+        // Only requests that start playback: repeating "add to queue" or "play next" would duplicate items.
+        if (request.option != QueueOption.ADD && request.option != QueueOption.NEXT) {
+            lastRequests.update { it + (queueId to request) }
+        }
         _accepted.tryEmit(queueId)
         var startWorker = false
         val lane = lanes.updateAndGet { current ->
@@ -84,8 +96,7 @@ class PlayDispatcher(
                 val next = takeNext(queueId) ?: return
                 beforeSend(queueId)
                 if (next.playsAudiobook) disableRepeat(queueId)
-                apiClient.sendRequest(next.toRequest())
-                    .onFailure { log.w(it) { "play_media failed for $next: ${it.message}" } }
+                sendWithRetries(queueId, next)
             }
         } catch (e: Throwable) {
             // Only app-scope cancellation or a broken no-throw contract of sendRequest gets here.
@@ -94,6 +105,59 @@ class PlayDispatcher(
             throw e
         }
     }
+
+    /**
+     * A play the server has not answered within [ATTEMPT_TIMEOUT_MS] is
+     * sent again, up to [MAX_ATTEMPTS] times in all. The attempt number is published in
+     * [attempts] so the player bar can say "Retrying 2/3…". A transport failure (connection
+     * down) is retried without using up an attempt for a while; a refusal by the server uses one.
+     * Retries stop as soon as a newer request waits for the queue.
+     */
+    private suspend fun sendWithRetries(queueId: String, request: PlayRequest) {
+        var outageRetries = 0
+        try {
+            var attempt = 1
+            // A newer request for the queue replaces the retries of this one.
+            while (attempt <= MAX_ATTEMPTS && (attempt + outageRetries == 1 || !hasWaiting(queueId))) {
+                attempts.update { it + (queueId to attempt) }
+                val result = withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { apiClient.sendRequest(request.toRequest()) }
+                when {
+                    result == null -> {
+                        log.w { "$queueId: no answer to play_media within ${ATTEMPT_TIMEOUT_MS / 1000} s (attempt $attempt/$MAX_ATTEMPTS)" }
+                        attempt++
+                    }
+                    result.isFailure -> {
+                        // Transport problem (connection down, not ready): the link is not the
+                        // station, so it does not use up an attempt. Wait for the connection for
+                        // OUTAGE_RETRIES pauses in all, then count each failure as one.
+                        log.w(result.exceptionOrNull()) {
+                            "$queueId: play_media transport failure (attempt $attempt/$MAX_ATTEMPTS)"
+                        }
+                        if (outageRetries < OUTAGE_RETRIES) outageRetries++ else attempt++
+                        if (!hasWaiting(queueId)) delay(OUTAGE_RETRY_PAUSE_MS)
+                    }
+                    // The server refused the play. Some refusals are timing (the stream probe of a
+                    // radio station has a hard 5 s limit and some stations answer after about
+                    // 5.5 s), so it is asked again, as often as the other attempts. A refused
+                    // play_media changes nothing on the server, so asking again costs a few seconds.
+                    result.getOrNull()?.json?.containsKey("error_code") == true -> {
+                        log.w { "$queueId: play_media refused by the server (attempt $attempt/$MAX_ATTEMPTS): ${result.getOrNull()?.json}" }
+                        attempt++
+                        if (attempt <= MAX_ATTEMPTS) delay(REFUSAL_RETRY_PAUSE_MS)
+                    }
+                    else -> return
+                }
+            }
+            if (attempt > MAX_ATTEMPTS) log.w { "$queueId: giving up after $MAX_ATTEMPTS attempts" }
+        } finally {
+            attempts.update { it - queueId }
+        }
+    }
+
+    private fun hasWaiting(queueId: String) = !lanes.value[queueId]?.waiting.isNullOrEmpty()
+
+    /** Attempt number (1..[MAX_ATTEMPTS]) of the play request running per queue. */
+    val attempts = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     /**
      * A repeating queue preloads its current audiobook as its own next item, from 0, and the
@@ -129,4 +193,12 @@ class PlayDispatcher(
         sort = sort,
         startPosition = startPosition,
     )
+
+    companion object {
+        const val ATTEMPT_TIMEOUT_MS = 30_000L
+        const val MAX_ATTEMPTS = 3
+        const val OUTAGE_RETRIES = 40 // about two minutes
+        const val OUTAGE_RETRY_PAUSE_MS = 3_000L
+        const val REFUSAL_RETRY_PAUSE_MS = 2_000L
+    }
 }

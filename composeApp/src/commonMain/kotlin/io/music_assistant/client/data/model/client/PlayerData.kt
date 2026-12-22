@@ -12,6 +12,8 @@ data class PlayerData(
     val pendingPlay: Boolean = false,
     /** A play request for this player's queue is in flight, from this app or from any client. */
     val playRequestPending: Boolean = false,
+    /** Attempt number of the running play request (0 = none, 1 = first try). */
+    val playAttempt: Int = 0,
 ) {
     val playerId = player.id
     val queueInfo = (queue as? DataState.Data)?.data?.info
@@ -58,6 +60,7 @@ data class PlayerData(
             isLocal = other.isLocal,
             pendingPlay = other.pendingPlay,
             playRequestPending = other.playRequestPending,
+            playAttempt = other.playAttempt,
         )
     }
 

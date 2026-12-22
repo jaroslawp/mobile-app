@@ -89,6 +89,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.IO
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -117,9 +118,15 @@ import kotlin.coroutines.CoroutineContext
 internal fun List<PlayerData>.withPlayRequestsPending(
     localBusyQueueIds: Set<String>,
     serverQueues: List<QueueInfo>,
+    attempts: Map<String, Int> = emptyMap(),
 ): List<PlayerData> {
     val busy = localBusyQueueIds + serverQueues.filter { it.playActionInProgress }.map { it.id }
-    return map { it.copy(playRequestPending = it.queueOrPlayerId in busy) }
+    return map {
+        it.copy(
+            playRequestPending = it.queueOrPlayerId in busy,
+            playAttempt = attempts[it.queueOrPlayerId] ?: 0,
+        )
+    }
 }
 
 /**
@@ -199,6 +206,7 @@ class MainDataSource(
         val localData: PlayerData?,
         val favoriteOverrides: Map<String, Boolean?>,
         val busyQueueIds: Set<String>,
+        val playAttempts: Map<String, Int>,
         val queueItems: Map<String, QueueItems>,
     )
 
@@ -604,9 +612,24 @@ class MainDataSource(
                 settings.playersSorting,
                 _queueInfos,
                 localPlayerController.localPlayerData,
-                combine(_favoriteOverrides, playDispatcher.busyQueueIds, queueItemsStore.items, ::Triple),
-            ) { players, sortedIds, queues, localData, (favOverrides, busyQueueIds, queueItems) ->
-                PlayerBuildInputs(players, sortedIds, queues, localData, favOverrides, busyQueueIds, queueItems)
+                combine(
+                    _favoriteOverrides,
+                    combine(playDispatcher.busyQueueIds, playDispatcher.attempts, ::Pair),
+                    queueItemsStore.items,
+                    ::Triple,
+                ),
+            ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, queueItems) ->
+                val (busyQueueIds, playAttempts) = busyAndAttempts
+                PlayerBuildInputs(
+                    players,
+                    sortedIds,
+                    queues,
+                    localData,
+                    favOverrides,
+                    busyQueueIds,
+                    playAttempts,
+                    queueItems,
+                )
             }
                 .debounce(Timings.EVENT_DEBOUNCE) // Small debounce to batch rapid updates, but don't delay initial load
                 .collect { input ->
@@ -625,6 +648,7 @@ class MainDataSource(
                                 input.localData,
                                 input.favoriteOverrides,
                                 input.busyQueueIds,
+                                input.playAttempts,
                                 input.queueItems,
                                 oldValues,
                             ),
@@ -640,6 +664,48 @@ class MainDataSource(
                         }
                     }
                 }
+        }
+        launch {
+            // A stream that was playing when the connection to the server dropped
+            // stays paused after the reconnect. Remember whether the local player was playing (or
+            // starting) while the session was ready; when the session is ready again and the
+            // player is still silent after 3 s, send one Play. A pause by the user is seen while
+            // the session is ready, so it clears the flag.
+            var wantPlaying = false
+            var wasReady = false
+            combine(
+                apiClient.sessionState
+                    .map { (it as? SessionState.Connected)?.dataConnectionState is DataConnectionState.Authenticated }
+                    .distinctUntilChanged(),
+                localPlayer,
+            ) { ready, local -> ready to local }.collect { (ready, local) ->
+                if (ready && !wasReady && wantPlaying) {
+                    wantPlaying = false
+                    launch {
+                        delay(3_000)
+                        val now = localPlayer.value
+                        if (now != null && !now.player.isPlaying && !now.pendingPlay) {
+                            log.i { "Connection back: the local player was playing before the loss - sending Play" }
+                            playerAction(now, PlayerAction.Play)
+                            // The server can refuse a plain Play after a reconnect ("media item
+                            // could not be found"), for example when it lost the queue. If the
+                            // player is still silent 12 s later, start the last media again. (A pending
+                            // play is cleared after 10 s, so the check has to come after that.)
+                            delay(12_000)
+                            val later = localPlayer.value
+                            if (later != null && !later.player.isPlaying && !later.pendingPlay) {
+                                playDispatcher.lastRequest(later.queueOrPlayerId)?.let {
+                                    log.i { "Plain Play did not start anything - playing the last media again" }
+                                    playDispatcher.play(it)
+                                }
+                            }
+                        }
+                    }
+                } else if (ready) {
+                    wantPlaying = local != null && (local.player.isPlaying || local.pendingPlay)
+                }
+                wasReady = ready
+            }
         }
         launch {
             // A server info refresh (`core_state_updated`) makes a new state of the same session.
@@ -991,6 +1057,7 @@ class MainDataSource(
         localData: PlayerData?,
         favoriteOverrides: Map<String, Boolean?>,
         busyQueueIds: Set<String>,
+        playAttempts: Map<String, Int>,
         queueItems: Map<String, QueueItems>,
         oldValues: DataState<List<PlayerData>>,
     ): List<PlayerData> {
@@ -1008,7 +1075,7 @@ class MainDataSource(
         // independent (currentMedia vs queue.currentItem.track.favorite), so order is free.
         return merged
             .map { applyNowPlayingArtwork(it) }
-            .withPlayRequestsPending(busyQueueIds, queues)
+            .withPlayRequestsPending(busyQueueIds, queues, playAttempts)
             .let { list ->
                 if (favoriteOverrides.isEmpty()) {
                     list
