@@ -51,6 +51,13 @@ android {
     }
 
     buildTypes {
+        // Local test build: its own app id, so it installs next to the Play Store app.
+        // Its name is in src/debug/res/values/strings.xml.
+        debug {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
+
         release {
             signingConfig = signingConfigs.getByName("release")
             isMinifyEnabled = true

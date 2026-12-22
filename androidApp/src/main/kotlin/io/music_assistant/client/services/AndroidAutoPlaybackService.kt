@@ -45,6 +45,7 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
     private val dataSource: MainDataSource by inject()
     private val library: AutoLibrary by inject()
     private val sharedSession: SharedMediaSessionManager by inject()
+    private val errorBus: io.music_assistant.client.api.ErrorMessageBus by inject()
     private val settingsRepository: io.music_assistant.client.settings.SettingsRepository by inject()
     private val localPlayer = dataSource.localPlayer
 
@@ -152,6 +153,20 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
         sharedSession.bindAutoHost(autoPlayHandler, isProjectionHost = isProjectionHost)
         dataSource.apiClient.onExternalConsumerActive()
         observeSessionState()
+        observeServerErrors()
+    }
+
+    /**
+     * Local test build: a server error (for example a radio station that does not start)
+     * is shown in the car too; the in-app toast is not visible there.
+     */
+    private fun observeServerErrors() {
+        scope.launch {
+            errorBus.broadcast.collect { message ->
+                androidAutoLog.w { "Server error shown on the media session: $message" }
+                sharedSession.showTransientError(message.take(MAX_ERROR_CHARS))
+            }
+        }
     }
 
     private val autoPlayHandler = object : SharedMediaSessionManager.AutoPlayHandler {
@@ -345,5 +360,8 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
         // Cold-start window: voice intent may arrive before auth + local player
         // bootstrap finish. After this many ms we give up and log a warning.
         const val LOCAL_PLAYER_READY_TIMEOUT_MS = 10_000L
+
+        /** Local test build: a car screen shows one or two lines. */
+        const val MAX_ERROR_CHARS = 120
     }
 }

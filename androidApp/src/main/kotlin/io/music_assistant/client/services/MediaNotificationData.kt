@@ -51,6 +51,8 @@ data class MediaNotificationData(
     val stationName: String? = null,
     // A radio stream cannot seek, not even in a song whose length it reports.
     val isSeekable: Boolean = true,
+    // Local test build: a play was asked for and the audio has not started yet.
+    val isBuffering: Boolean = false,
 ) {
     // Something to present: playback, a title, or a queue slot. Without any of them the
     // session is idle, and a host must not draw an "Unknown Track" card.
@@ -123,6 +125,7 @@ data class MediaNotificationData(
                 ?.takeIf { it.isNotBlank() },
             isSeekable = currentQueueTrack?.mediaType != MediaType.RADIO &&
                 playerData.externalSource?.canSeek != false,
+            isBuffering = (playerData.pendingPlay || playerData.playRequestPending) && !playerData.player.isPlaying,
             )
         }
 

@@ -49,6 +49,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -106,6 +107,9 @@ internal fun sessionTransportActions(data: MediaNotificationData): Long {
 
 // Give Sendspin time to start without briefly blocking and rebuilding the car session.
 internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
+
+/** Local test build: how long a server error stays on the media session. */
+internal const val TRANSIENT_ERROR_MS = 8_000L
 
 /**
  * Stable numeric id for a queue slot, used both as each [MediaSessionCompat.QueueItem]'s id
@@ -251,6 +255,7 @@ class SharedMediaSessionManager(
     // Current error state (non-null = error takes precedence over playback). Only a real
     // AA host sets this (see AndroidAutoPlaybackService); cleared when that host goes away.
     private var currentError: ErrorState? = null
+    private var transientError: ErrorState? = null
 
     private val logger = Logger.withTag("SharedSession")
 
@@ -605,6 +610,26 @@ class SharedMediaSessionManager(
     }
 
     /**
+     * Local test build: shows [message] as an error for [durationMs], then goes back to the
+     * playback data. A connection error that is on, or that comes meanwhile, is left alone.
+     */
+    fun showTransientError(message: String, durationMs: Long = TRANSIENT_ERROR_MS) {
+        val shown = synchronized(this) {
+            if (currentError != null && currentError !== transientError) return
+            ErrorState(PlaybackStateCompat.ERROR_CODE_APP_ERROR, message, null).also {
+                transientError = it
+                currentError = it
+                if (!sessionBlocked.value) writeErrorToSession(it)
+            }
+        }
+        managerScope.launch {
+            delay(durationMs)
+            val still = synchronized(this@SharedMediaSessionManager) { currentError === shown }
+            if (still) clearErrorState()
+        }
+    }
+
+    /**
      * Clear the error state and immediately restore the last known playback data, so the
      * session isn't stuck at STATE_ERROR after a transient AA-host error/reconnect.
      */
@@ -652,10 +677,11 @@ class SharedMediaSessionManager(
             writeIdleToSession(session)
             return
         }
-        val state = if (data.isPlaying) {
-            PlaybackStateCompat.STATE_PLAYING
-        } else {
-            PlaybackStateCompat.STATE_PAUSED
+        val state = when {
+            data.isPlaying -> PlaybackStateCompat.STATE_PLAYING
+            // Local test build: the host shows its own "loading" indicator for this state.
+            data.isBuffering -> PlaybackStateCompat.STATE_BUFFERING
+            else -> PlaybackStateCompat.STATE_PAUSED
         }
         val playbackState = PlaybackStateCompat.Builder()
             .setActions(sessionTransportActions(data))
