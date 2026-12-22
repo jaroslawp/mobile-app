@@ -17,6 +17,8 @@ import musicassistantclient.composeapp.generated.resources.media_artist_on_playe
 import musicassistantclient.composeapp.generated.resources.media_queue_now_playing
 import musicassistantclient.composeapp.generated.resources.media_unknown_artist
 import musicassistantclient.composeapp.generated.resources.media_unknown_track
+import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import org.jetbrains.compose.resources.getString
 
 /**
@@ -41,9 +43,15 @@ class MediaSessionStrings internal constructor(
     val pause: String,
     val next: String,
     val previous: String,
+    val connecting: String,
+    private val retryingTemplate: String,
     val episodeNumbers: EpisodeNumberFormat,
     private val artistOnPlayerTemplate: String,
 ) {
+    /** Localized "Retrying 2/3…" for the title line while a play is asked again. */
+    fun retrying(attempt: Int, max: Int): String =
+        retryingTemplate.replace("%1\$d", attempt.toString()).replace("%2\$d", max.toString())
+
     /** Localized "<artist> (on <player>)" for the multi-player artist suffix. */
     fun artistWithPlayer(artist: String, player: String): String =
         artistOnPlayerTemplate.replace("%1\$s", artist).replace("%2\$s", player)
@@ -64,6 +72,8 @@ class MediaSessionStrings internal constructor(
             pause = getString(Res.string.action_pause),
             next = getString(Res.string.media_action_next),
             previous = getString(Res.string.media_action_previous),
+            connecting = getString(Res.string.play_status_connecting),
+            retryingTemplate = getString(Res.string.play_status_retrying),
             episodeNumbers = EpisodeNumberFormat.load(),
             artistOnPlayerTemplate = getString(Res.string.media_artist_on_player),
         )

@@ -6,6 +6,7 @@ import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.server.StubServiceClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
@@ -64,7 +65,7 @@ class PlayDispatcherTest {
     }
 
     @Test
-    fun `a queue is busy from the tap until its last answer even a failed one`() = runTest {
+    fun `a queue stays busy while a failed request is retried`() = runTest {
         val client = GatedClient()
         val dispatcher = PlayDispatcher(client, backgroundScope)
 
@@ -75,7 +76,45 @@ class PlayDispatcherTest {
         // RpcEngine.failAll answers every open request this way when the connection drops.
         client.answer(Result.failure(IllegalStateException("connection lost")))
         runCurrent()
+        assertEquals(setOf(QUEUE), dispatcher.busyQueueIds.value)
+
+        advanceTimeBy(PlayDispatcher.OUTAGE_RETRY_PAUSE_MS + 1)
+        client.answer()
+        runCurrent()
+        assertEquals(listOf("a", "a"), client.sentMedia)
         assertEquals(emptySet(), dispatcher.busyQueueIds.value)
+    }
+
+    @Test
+    fun `a refused request is sent three times and then dropped`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope)
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        repeat(PlayDispatcher.MAX_ATTEMPTS) {
+            client.answer(Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) })))
+            runCurrent()
+            advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
+        }
+
+        assertEquals(listOf("a", "a", "a"), client.sentMedia)
+        assertEquals(emptySet(), dispatcher.busyQueueIds.value)
+    }
+
+    @Test
+    fun `a newer tap ends the retries of the older one`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope)
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        client.answer(Result.failure(IllegalStateException("connection lost")))
+        runCurrent()
+        dispatcher.play(play("b"))
+        advanceTimeBy(PlayDispatcher.OUTAGE_RETRY_PAUSE_MS + 1)
+
+        assertEquals(listOf("a", "b"), client.sentMedia)
     }
 
     @Test

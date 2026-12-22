@@ -38,6 +38,7 @@ import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.withPresentationChapter
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
 import io.music_assistant.client.ui.compose.home.QueueDisplayRow
@@ -49,6 +50,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -106,6 +108,9 @@ internal fun sessionTransportActions(data: MediaNotificationData): Long {
 
 // Give Sendspin time to start without briefly blocking and rebuilding the car session.
 internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
+
+/** How long a server error stays on the media session. */
+internal const val TRANSIENT_ERROR_MS = 8_000L
 
 /**
  * Stable numeric id for a queue slot, used both as each [MediaSessionCompat.QueueItem]'s id
@@ -251,6 +256,7 @@ class SharedMediaSessionManager(
     // Current error state (non-null = error takes precedence over playback). Only a real
     // AA host sets this (see AndroidAutoPlaybackService); cleared when that host goes away.
     private var currentError: ErrorState? = null
+    private var transientError: ErrorState? = null
 
     private val logger = Logger.withTag("SharedSession")
 
@@ -605,6 +611,26 @@ class SharedMediaSessionManager(
     }
 
     /**
+     * Shows [message] as an error for [durationMs], then goes back to the
+     * playback data. A connection error that is on, or that comes meanwhile, is left alone.
+     */
+    fun showTransientError(message: String, durationMs: Long = TRANSIENT_ERROR_MS) {
+        val shown = synchronized(this) {
+            if (currentError != null && currentError !== transientError) return
+            ErrorState(PlaybackStateCompat.ERROR_CODE_APP_ERROR, message, null).also {
+                transientError = it
+                currentError = it
+                if (!sessionBlocked.value) writeErrorToSession(it)
+            }
+        }
+        managerScope.launch {
+            delay(durationMs)
+            val still = synchronized(this@SharedMediaSessionManager) { currentError === shown }
+            if (still) clearErrorState()
+        }
+    }
+
+    /**
      * Clear the error state and immediately restore the last known playback data, so the
      * session isn't stuck at STATE_ERROR after a transient AA-host error/reconnect.
      */
@@ -652,10 +678,11 @@ class SharedMediaSessionManager(
             writeIdleToSession(session)
             return
         }
-        val state = if (data.isPlaying) {
-            PlaybackStateCompat.STATE_PLAYING
-        } else {
-            PlaybackStateCompat.STATE_PAUSED
+        val state = when {
+            data.isPlaying -> PlaybackStateCompat.STATE_PLAYING
+            // The host shows its own "loading" indicator for this state.
+            data.isBuffering -> PlaybackStateCompat.STATE_BUFFERING
+            else -> PlaybackStateCompat.STATE_PAUSED
         }
         val playbackState = PlaybackStateCompat.Builder()
             .setActions(sessionTransportActions(data))
@@ -683,16 +710,29 @@ class SharedMediaSessionManager(
                 bitmap = bitmap,
                 unknownTrack = strings?.unknownTrack ?: "",
                 artist = artistMetadata(data, multiPlayer),
+                status = statusText(data),
             ),
         )
     }
 
     private fun titleMetadata(data: MediaNotificationData): String =
-        data.name ?: strings?.unknownTrack ?: ""
+        statusText(data) ?: data.name ?: strings?.unknownTrack ?: ""
+
+    /**
+     * The one status word for a play that is pending ("Connecting…",
+     * "Retrying 2/3…"), or null. Session metadata (car) and notification (shade) both use it.
+     */
+    private fun statusText(data: MediaNotificationData): String? = when {
+        !data.isBuffering -> null
+        data.playAttempt > 1 -> strings?.retrying(data.playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+        else -> strings?.connecting
+    }
 
     // Artist line (the chapter name in chapter mode), with the "(on <player>)" suffix
     // appended for remote players when multiple players are active.
     private fun artistMetadata(data: MediaNotificationData, multiPlayer: Boolean): String {
+        // While a status is shown in the title, the line below names what is being started.
+        if (statusText(data) != null) return data.stationName?.takeIf { it.isNotBlank() } ?: data.name ?: ""
         val artist = data.chapterName ?: data.artist ?: strings?.unknownArtist ?: ""
         val player = data.playerName?.takeIf { multiPlayer } ?: return artist
         return strings?.artistWithPlayer(artist, player) ?: artist
@@ -844,6 +884,7 @@ internal fun buildMediaSessionMetadata(
     bitmap: Bitmap?,
     unknownTrack: String,
     artist: String,
+    status: String? = null,
 ): MediaMetadataCompat {
     val station = data.stationName?.takeIf { it.isNotBlank() }
     // Preserve the existing non-radio title value exactly. For radio, use the station when
@@ -858,6 +899,16 @@ internal fun buildMediaSessionMetadata(
     }
     val displayStation = station?.takeUnless {
         sameMetadataLabel(it, title) || sameMetadataLabel(it, data.artist)
+    }
+    if (status != null) {
+        // Status in the title line, what is being started (station or title) below it.
+        return MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, status)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, status)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, station ?: data.name ?: "")
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, station ?: data.name ?: "")
+            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap)
+            .build()
     }
     return MediaMetadataCompat.Builder()
         .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)

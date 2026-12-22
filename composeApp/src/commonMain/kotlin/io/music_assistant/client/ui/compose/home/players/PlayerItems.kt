@@ -82,6 +82,7 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.progressChapters
 import io.music_assistant.client.data.model.client.qualityTier
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.imageloader.rememberArtworkRequest
 import io.music_assistant.client.settings.TimelineEndLabel
 import io.music_assistant.client.ui.alphaOn
@@ -110,6 +111,8 @@ import musicassistantclient.composeapp.generated.resources.cd_lyrics
 import musicassistantclient.composeapp.generated.resources.cd_playing
 import musicassistantclient.composeapp.generated.resources.cd_transcript
 import musicassistantclient.composeapp.generated.resources.chapter_progress
+import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.player_needs_setup
 import musicassistantclient.composeapp.generated.resources.player_power_on
 import musicassistantclient.composeapp.generated.resources.player_powered_off
@@ -209,7 +212,8 @@ fun CompactPlayerItem(
 
             // Track info
             val poweredOff = item.player.isPoweredOff
-            val (trackName, trackContentDescription) = item.player.dormantLabel()
+            val connecting = item.isConnectingToPlay()
+            val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
                 ?.let { it to it }
                 ?: trackNameAndContentDescription(currentMedia?.title)
             // Leading inset == fade width: at rest the left gradient covers only this empty pad
@@ -228,7 +232,7 @@ fun CompactPlayerItem(
                         .fadingEdges(marqueeFade)
                         .basicMarquee()
                         .padding(start = marqueeFade)
-                        .alphaOn(poweredOff || currentMedia?.title != null),
+                        .alphaOn(poweredOff || connecting || currentMedia?.title != null),
                     text = trackName,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.Medium,
@@ -423,7 +427,8 @@ fun FullPlayerItem(
 
         // Track info
         val poweredOff = item.player.isPoweredOff
-        val (trackName, trackContentDescription) = item.player.dormantLabel()
+        val connecting = item.isConnectingToPlay()
+        val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
             ?.let { it to it }
             // An input of the device, such as a TV input, can report no title: name the source.
             ?: trackNameAndContentDescription(
@@ -499,7 +504,7 @@ fun FullPlayerItem(
                     .fadingEdges()
                     .basicMarquee()
                     .padding(horizontal = FULL_PLAYER_HORIZONTAL_PADDING)
-                    .alphaOn(poweredOff || currentMedia?.title != null),
+                    .alphaOn(poweredOff || connecting || currentMedia?.title != null),
                 text = trackName,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.Bold,
@@ -958,6 +963,23 @@ private val FULL_PLAYER_HORIZONTAL_PADDING = 16.dp
 object FullPlayerSemantics {
     const val ARTWORK_TAG = "FullPlayerArtwork"
 }
+
+/**
+ * A play was asked for and the audio has not started. The bar says so
+ * instead of keeping the previous title with a small spinner. The texts are the shared
+ * [Res.string.play_status_connecting] / [Res.string.play_status_retrying]: the banner and the
+ * car session use the same ones.
+ */
+@Composable
+private fun PlayerData.connectingLabel(): String =
+    if (playAttempt > 1) {
+        stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+    } else {
+        stringResource(Res.string.play_status_connecting)
+    }
+
+private fun PlayerData.isConnectingToPlay(): Boolean =
+    (pendingPlay || playRequestPending) && !player.isPlaying
 
 private val previewPoweredOffColors = PlayerColors(dominant = Color.DarkGray, controlTint = Color.White)
 

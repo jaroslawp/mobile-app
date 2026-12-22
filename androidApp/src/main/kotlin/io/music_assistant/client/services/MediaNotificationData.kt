@@ -51,10 +51,15 @@ data class MediaNotificationData(
     val stationName: String? = null,
     // A radio stream cannot seek, not even in a song whose length it reports.
     val isSeekable: Boolean = true,
+    // A play was asked for and the audio has not started yet.
+    val isBuffering: Boolean = false,
+    // Attempt number of the running play request (2 or 3 = asked again).
+    val playAttempt: Int = 0,
 ) {
     // Something to present: playback, a title, or a queue slot. Without any of them the
     // session is idle, and a host must not draw an "Unknown Track" card.
-    val hasNowPlaying: Boolean get() = isPlaying || name != null || longItemId != null
+    // A pending play counts too, so the car can show "Connecting…".
+    val hasNowPlaying: Boolean get() = isPlaying || name != null || longItemId != null || isBuffering
 
     companion object {
         /**
@@ -123,6 +128,8 @@ data class MediaNotificationData(
                 ?.takeIf { it.isNotBlank() },
             isSeekable = currentQueueTrack?.mediaType != MediaType.RADIO &&
                 playerData.externalSource?.canSeek != false,
+            isBuffering = (playerData.pendingPlay || playerData.playRequestPending) && !playerData.player.isPlaying,
+            playAttempt = playerData.playAttempt,
             )
         }
 

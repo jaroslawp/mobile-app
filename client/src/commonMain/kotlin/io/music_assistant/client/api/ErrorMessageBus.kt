@@ -1,6 +1,10 @@
 package io.music_assistant.client.api
 
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 
 /**
@@ -19,8 +23,17 @@ class ErrorMessageBus {
     private val channel = Channel<String>(capacity = Channel.BUFFERED)
     val messages = channel.receiveAsFlow()
 
+    // The same messages for a second listener (the Android Auto session).
+    // Not buffered for a late listener: an old error must not show up in the car later.
+    private val _broadcast = MutableSharedFlow<String>(
+        extraBufferCapacity = 8,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val broadcast: SharedFlow<String> = _broadcast.asSharedFlow()
+
     /** Non-suspending — safe to call from any context. */
     fun emit(message: String) {
         channel.trySend(message)
+        _broadcast.tryEmit(message)
     }
 }
