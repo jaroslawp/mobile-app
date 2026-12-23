@@ -195,7 +195,8 @@ class PlayDispatcher(
     )
 
     companion object {
-        const val ATTEMPT_TIMEOUT_MS = 30_000L
+        /** Longer than the server's own 30 s wait for audio, so that its refusal arrives first. */
+        const val ATTEMPT_TIMEOUT_MS = 45_000L
         const val MAX_ATTEMPTS = 3
         const val OUTAGE_RETRIES = 40 // about two minutes
         const val OUTAGE_RETRY_PAUSE_MS = 3_000L

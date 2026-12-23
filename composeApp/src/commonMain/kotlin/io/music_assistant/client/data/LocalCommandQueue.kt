@@ -10,6 +10,7 @@ import kotlinx.coroutines.channels.consumeEach
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
@@ -62,6 +63,15 @@ internal class LocalCommandQueue(
     @Volatile
     private var pauses = 0
 
+    private val _playAttempt = MutableStateFlow(0)
+
+    /** Attempt number (1..[PLAY_ATTEMPTS]) of the plain Play being sent, or 0 when none is. */
+    val playAttempt: StateFlow<Int> = _playAttempt.asStateFlow()
+
+    /** Bumped by every plain Play and every newer play request: the older Play is not sent again. */
+    @Volatile
+    private var plays = 0
+
     private data class Entry(val action: PlayerAction, val request: Request)
 
     init {
@@ -75,7 +85,10 @@ internal class LocalCommandQueue(
             sendOrDrop(listOf(request))
             return
         }
-        if (action.endsPlayback && userIntent) pauses++
+        if (action.endsPlayback && userIntent) {
+            pauses++
+            _playAttempt.value = 0
+        }
         if (!isReady.value) {
             // Enqueue first: the drain must see the entry when readiness flips.
             enqueue(action, request)
@@ -113,9 +126,43 @@ internal class LocalCommandQueue(
             else -> {
                 beforeSend()
                 requests.all { request ->
-                    send(request).onFailure { log.w { "Dropped ${request.command}: ${it.message}" } }.isSuccess
+                    val result = if (request.command == PLAY_COMMAND) sendPlay(request) else send(request)
+                    result.onFailure { log.w { "Dropped ${request.command}: ${it.message}" } }.isSuccess
                 }
             }
+        }
+    }
+
+    /** Another play request replaces the plain Play: stop sending that one again. */
+    fun supersede() {
+        plays++
+        _playAttempt.value = 0
+    }
+
+    /**
+     * A plain Play the server refuses is sent again, up to [PLAY_ATTEMPTS] times in all: a radio
+     * stream that does not deliver audio in time is refused, and can work on the next try. A Pause,
+     * a Stop or a newer play ends the retries.
+     */
+    private suspend fun sendPlay(request: Request): Result<Answer> {
+        supersede()
+        val play = plays
+        val pausesBefore = pauses
+        fun wanted() = plays == play && pauses == pausesBefore
+        try {
+            var attempt = 1
+            while (true) {
+                _playAttempt.value = attempt
+                val result = send(request)
+                val refused = result.getOrNull()?.isError == true
+                if (!refused || attempt == PLAY_ATTEMPTS || !wanted()) return result
+                log.w { "${request.command} refused by the server (attempt $attempt/$PLAY_ATTEMPTS)" }
+                delay(PLAY_RETRY_PAUSE_MS)
+                if (!wanted()) return result
+                attempt++
+            }
+        } finally {
+            if (plays == play) _playAttempt.value = 0
         }
     }
 
@@ -170,6 +217,9 @@ internal class LocalCommandQueue(
 
     internal companion object {
         private const val REPLAY_SPACING_MS = 100L
+        private const val PLAY_COMMAND = "players/cmd/play"
+        const val PLAY_ATTEMPTS = 3
+        const val PLAY_RETRY_PAUSE_MS = 2_000L
 
         /** The request gate's own budget: long enough to bring back a session torn down for idleness. */
         const val SEND_OR_DROP_WAIT_MS = 10_000L
