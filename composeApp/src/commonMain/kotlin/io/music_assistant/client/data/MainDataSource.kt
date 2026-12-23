@@ -127,7 +127,7 @@ internal fun List<PlayerData>.withPlayRequestsPending(
         it.copy(
             playRequestPending = it.queueOrPlayerId in busy,
             playAttempt = attempts[it.queueOrPlayerId] ?: 0,
-            playTarget = targets[it.queueOrPlayerId],
+            playTarget = targets[it.queueOrPlayerId]?.takeUnless { t -> t.failed && it.player.isPlaying },
         )
     }
 }
@@ -376,7 +376,7 @@ class MainDataSource(
                 applyFavoriteOverride(it.withQueueItems(queueItems), overrides).copy(
                     playRequestPending = attempt > 0 || it.queueOrPlayerId in dispatched,
                     playAttempt = attempt,
-                    playTarget = targets[it.queueOrPlayerId],
+                    playTarget = targets[it.queueOrPlayerId]?.takeUnless { t -> t.failed && it.player.isPlaying },
                 )
             }
         }.stateIn(this, SharingStarted.Eagerly, null)

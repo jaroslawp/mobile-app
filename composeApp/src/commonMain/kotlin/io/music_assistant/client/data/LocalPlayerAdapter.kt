@@ -366,6 +366,7 @@ class LocalPlayerAdapter(
      */
     fun handleLocalCommand(data: PlayerData, action: PlayerAction) {
         val resolved = playerRequestFactory.resolve(data, resolveLocalToggle(data, action))
+        if (onTransport(data.queueOrPlayerId, resolved)) return
         // A pause by the user during the switch means: stay quiet.
         if (resolved == PlayerAction.Pause || resolved == PlayerAction.Stop) interrupted = null
         if (resolved.movesPlayback) {
@@ -430,6 +431,11 @@ class LocalPlayerAdapter(
             player.state.first { it is PlayerState.Connected }
         }
     }
+
+    /** Sees every command first; true means it has dealt with it. Set with the play dispatcher. */
+    var onTransport: (queueOrPlayerId: String, action: PlayerAction) -> Boolean = { _, _ -> false }
+
+    fun hasNothingToResume(queueOrPlayerId: String): Boolean = interrupted == null && ownsQueue(queueOrPlayerId)
 
     /**
      * A play request failed for good: the address of what it interrupted, once. It has to be

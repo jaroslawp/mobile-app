@@ -15,6 +15,8 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayDispatcherTest {
@@ -125,6 +127,37 @@ class PlayDispatcherTest {
         runCurrent()
 
         assertEquals(listOf(QUEUE), gaveUp)
+    }
+
+    @Test
+    fun `with nothing to resume the failure stays until Play asks again`() = runTest {
+        val client = GatedClient()
+        val gaveUp = mutableListOf<String>()
+        val dispatcher = PlayDispatcher(
+            client,
+            backgroundScope,
+            resolveName = { "Station" },
+            afterGiveUp = { gaveUp += it },
+            hasNothingToResume = { true },
+        )
+        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        repeat(PlayDispatcher.MAX_ATTEMPTS) {
+            client.answer(refusal)
+            runCurrent()
+            advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
+        }
+        advanceTimeBy(PlayDispatcher.FAILED_NOTICE_MS * 10)
+        runCurrent()
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
+        assertEquals(emptyList(), gaveUp)
+
+        assertTrue(dispatcher.retryFailed(QUEUE))
+        runCurrent()
+        assertEquals(false, dispatcher.targets.value[QUEUE]?.failed)
+        assertFalse(dispatcher.retryFailed(QUEUE))
     }
 
     @Test
