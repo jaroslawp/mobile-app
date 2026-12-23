@@ -44,6 +44,7 @@ class PlayDispatcher(
     private val scope: CoroutineScope,
     private val resolveName: suspend (uri: String) -> String? = { null },
     private val afterGiveUp: suspend (queueId: String) -> Unit = {},
+    private val hasNothingToResume: (queueId: String) -> Boolean = { false },
     private val beforeSend: suspend (queueId: String) -> Unit = {},
 ) {
     /** The item being started per queue, while its request runs and shortly after it failed. */
@@ -81,8 +82,7 @@ class PlayDispatcher(
 
     /** Enqueues synchronously, so taps keep their order whatever thread the worker runs on. */
     fun play(request: PlayRequest) {
-        failureNotices.remove(request.queueOrPlayerId)?.cancel()
-        targets.update { if (it[request.queueOrPlayerId]?.failed == true) it - request.queueOrPlayerId else it }
+        dismissFailure(request.queueOrPlayerId)
         val queueId = request.queueOrPlayerId
         // Only requests that start playback: repeating "add to queue" or "play next" would duplicate items.
         if (request.option != QueueOption.ADD && request.option != QueueOption.NEXT) {
@@ -182,16 +182,33 @@ class PlayDispatcher(
         }
     }
 
-    /** Says which item failed for [FAILED_NOTICE_MS], then lets [afterGiveUp] act. A new [play] ends it. */
+    /**
+     * Says which item failed. With something to go back to, for [FAILED_NOTICE_MS], then
+     * [afterGiveUp] acts; else until the user does something. A new [play] ends it either way.
+     */
     private fun reportFailure(queueId: String) {
         targets.update { current ->
             current[queueId]?.let { current + (queueId to it.copy(failed = true)) } ?: current
         }
+        if (hasNothingToResume(queueId)) return
         failureNotices[queueId] = scope.launch {
             delay(FAILED_NOTICE_MS)
             targets.update { it - queueId }
             afterGiveUp(queueId)
         }
+    }
+
+    /** Ends a failure notice, and with it the return to the previous item. */
+    fun dismissFailure(queueId: String) {
+        failureNotices.remove(queueId)?.cancel()
+        targets.update { if (it[queueId]?.failed == true) it - queueId else it }
+    }
+
+    /** Play while the failure is shown asks for the same item again. False if none is shown. */
+    fun retryFailed(queueId: String): Boolean {
+        val request = lastRequest(queueId)?.takeIf { targets.value[queueId]?.failed == true }
+        request?.let(::play)
+        return request != null
     }
 
     private fun hasWaiting(queueId: String) = !lanes.value[queueId]?.waiting.isNullOrEmpty()
@@ -241,6 +258,6 @@ class PlayDispatcher(
         const val OUTAGE_RETRIES = 40 // about two minutes
         const val OUTAGE_RETRY_PAUSE_MS = 3_000L
         const val REFUSAL_RETRY_PAUSE_MS = 2_000L
-        const val FAILED_NOTICE_MS = 6_000L
+        const val FAILED_NOTICE_MS = 10_000L
     }
 }

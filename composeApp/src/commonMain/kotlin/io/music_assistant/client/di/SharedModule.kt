@@ -66,6 +66,7 @@ import io.music_assistant.client.ui.SchemaVersionWarningViewModel
 import io.music_assistant.client.ui.compose.auth.AuthenticationViewModel
 import io.music_assistant.client.ui.compose.common.DataState
 import io.music_assistant.client.ui.compose.common.DominantColorViewModel
+import io.music_assistant.client.ui.compose.common.action.PlayerAction
 import io.music_assistant.client.ui.compose.common.providers.MdiCodepoints
 import io.music_assistant.client.ui.compose.common.viewmodel.ActionsViewModel
 import io.music_assistant.client.ui.compose.home.HomeScreenViewModel
@@ -252,12 +253,14 @@ fun sharedModule(
         }
         single {                            // Sole play_media sender; requests outlive the screen
             val apiClient = get<ServiceClient>()
+            val localPlayer = get<LocalPlayerAdapter>()
             PlayDispatcher(
                 apiClient = apiClient,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
-                beforeSend = get<LocalPlayerAdapter>()::prepareQueue,
+                beforeSend = localPlayer::prepareQueue,
+                hasNothingToResume = localPlayer::hasNothingToResume,
                 afterGiveUp = { queueId ->
-                    get<LocalPlayerAdapter>().takeInterrupted(queueId)?.let { uri ->
+                    localPlayer.takeInterrupted(queueId)?.let { uri ->
                         get<PlayDispatcher>().play(PlayRequest(queueId, listOf(uri), QueueOption.REPLACE))
                     }
                 },
@@ -265,7 +268,18 @@ fun sharedModule(
                     val item = apiClient.sendRequest(Request.Library.itemByUri(uri)).getOrNull()?.result
                     ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
                 },
-            )
+            ).also { dispatcher ->
+                localPlayer.onTransport = { queueId, action ->
+                    when (action) {
+                        PlayerAction.Play -> dispatcher.retryFailed(queueId)
+                        PlayerAction.Pause, PlayerAction.Stop, PlayerAction.Next, PlayerAction.Previous -> {
+                            dispatcher.dismissFailure(queueId)
+                            false
+                        }
+                        else -> false
+                    }
+                }
+            }
         }
         single {                            // Play links of the deep links and the iOS App Intents
             val dataSource = get<MainDataSource>()
