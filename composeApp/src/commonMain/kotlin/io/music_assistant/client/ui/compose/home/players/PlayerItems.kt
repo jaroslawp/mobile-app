@@ -114,6 +114,7 @@ import musicassistantclient.composeapp.generated.resources.chapter_progress
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
 import musicassistantclient.composeapp.generated.resources.play_status_failed
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
+import musicassistantclient.composeapp.generated.resources.play_status_waiting
 import musicassistantclient.composeapp.generated.resources.player_needs_setup
 import musicassistantclient.composeapp.generated.resources.player_power_on
 import musicassistantclient.composeapp.generated.resources.player_powered_off
@@ -976,12 +977,14 @@ object FullPlayerSemantics {
 private fun PlayerData.connectingLabel(): String {
     val status = if (isPlayFailed) {
         stringResource(Res.string.play_status_failed)
+    } else if (isWaitingForConnection) {
+        stringResource(Res.string.play_status_waiting)
     } else if (playAttempt > 1) {
         stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
     } else {
         stringResource(Res.string.play_status_connecting)
     }
-    return playTarget?.let { "$status ${it.name}" } ?: status
+    return playTarget?.name?.takeIf { it.isNotEmpty() }?.let { "$status $it" } ?: status
 }
 
 private val previewPoweredOffColors = PlayerColors(dominant = Color.DarkGray, controlTint = Color.White)

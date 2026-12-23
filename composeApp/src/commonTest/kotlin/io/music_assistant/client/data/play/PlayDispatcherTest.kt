@@ -280,6 +280,49 @@ class PlayDispatcherTest {
         assertEquals(listOf(REPEAT, PLAY_MEDIA), client.sentCommands)
     }
 
+    @Test
+    fun `a pause ends the retries and pauses a request that starts anyway`() = runTest {
+        val client = GatedClient()
+        val paused = mutableListOf<String>()
+        val dispatcher = PlayDispatcher(client, backgroundScope, pauseAgain = { paused += it })
+        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        dispatcher.stop(QUEUE)
+        runCurrent()
+        assertEquals(emptySet(), dispatcher.busyQueueIds.value)
+        client.answer(refusal)
+        advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
+        assertEquals(listOf("a"), client.sentMedia)
+
+        dispatcher.play(play("b"))
+        runCurrent()
+        dispatcher.stop(QUEUE)
+        client.answer()
+        runCurrent()
+        assertEquals(listOf(QUEUE), paused)
+    }
+
+    @Test
+    fun `play during a running request adds nothing and takes a pause back`() = runTest {
+        val client = GatedClient()
+        val paused = mutableListOf<String>()
+        val dispatcher = PlayDispatcher(client, backgroundScope, pauseAgain = { paused += it })
+
+        assertFalse(dispatcher.resume(QUEUE))
+        dispatcher.play(play("a"))
+        runCurrent()
+        assertTrue(dispatcher.resume(QUEUE))
+        dispatcher.stop(QUEUE)
+        assertTrue(dispatcher.resume(QUEUE))
+        client.answer()
+        runCurrent()
+
+        assertEquals(listOf("a"), client.sentMedia)
+        assertEquals(emptyList(), paused)
+    }
+
     /** Holds every request until the test answers it, oldest first. */
     private class GatedClient : StubServiceClient() {
         val sent = mutableListOf<Request>()

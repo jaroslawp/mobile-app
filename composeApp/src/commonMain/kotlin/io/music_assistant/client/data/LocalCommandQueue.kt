@@ -18,6 +18,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObject
 import kotlin.concurrent.Volatile
 
 /**
@@ -49,6 +50,12 @@ internal class LocalCommandQueue(
     private val send: suspend (Request) -> Result<Answer>,
     scope: CoroutineScope,
     private val onRejected: (PlayerAction) -> Unit = {},
+    /** A plain Play waits for the connection (true), or no longer does. */
+    private val onWaiting: (Boolean) -> Unit = {},
+    /** A plain Play was given up: refused every time, or no connection for [PLAY_WAIT_MS]. */
+    private val onPlayFailed: () -> Unit = {},
+    private val onSending: (Boolean) -> Unit = {},
+    private val startedAfterAll: suspend () -> Boolean = { false },
     private val requestRecovery: () -> Unit,
 ) {
     private val log = Logger.withTag("Sendspin.LocalCommandQueue")
@@ -62,6 +69,9 @@ internal class LocalCommandQueue(
     /** Bumped by every Pause and Stop: a later one cancels a [sendOrDrop] that still waits. */
     @Volatile
     private var pauses = 0
+
+    /** Changes with every Pause, Stop and newer play, to end a wait at once. */
+    private val interrupts = MutableStateFlow(0)
 
     private val _playAttempt = MutableStateFlow(0)
 
@@ -87,6 +97,7 @@ internal class LocalCommandQueue(
         }
         if (action.endsPlayback && userIntent) {
             pauses++
+            interrupts.value++
             _playAttempt.value = 0
         }
         if (!isReady.value) {
@@ -107,22 +118,29 @@ internal class LocalCommandQueue(
     }
 
     /**
-     * Sends [requests] in order, or drops them all. It waits up to [SEND_OR_DROP_WAIT_MS]
-     * for the session (and asks for it back) and for the queued commands to go first, so
-     * an offline pause still lands before it. Then [beforeSend] runs and the requests are
-     * sent; a failure drops the rest. A Pause or Stop that arrives while it waits drops it too.
-     * Returns true when every request was sent.
+     * Sends [requests] in order, or drops them all. It waits for the session (and asks for it
+     * back) and for the queued commands to go first, so an offline pause still lands before
+     * it: up to [PLAY_WAIT_MS] for a plain Play, [SEND_OR_DROP_WAIT_MS] for the others. Then
+     * [beforeSend] runs and the requests are sent; a failure drops the rest. A Pause or Stop
+     * that arrives while it waits drops it too. Returns true when every request was sent.
      */
     suspend fun sendOrDrop(requests: List<Request>, beforeSend: () -> Unit = {}): Boolean {
-        val pausesBefore = pauses
-        if (!isReady.value) requestRecovery()
-        val clear = withTimeoutOrNull(SEND_OR_DROP_WAIT_MS) {
-            combine(isReady, pending) { ready, queued -> ready && !queued }.first { it }
-        } != null
         val command = requests.lastOrNull()?.command
+        val isPlay = command == PLAY_COMMAND
+        if (isPlay) supersede()
+        val play = plays
+        val pausesBefore = pauses
+        fun replaced() = pauses != pausesBefore || isPlay && plays != play
+        if (!isReady.value) requestRecovery()
+        if (isPlay && !isReady.value) onWaiting(true)
+        val clear = awaitClear(if (isPlay) PLAY_WAIT_MS else SEND_OR_DROP_WAIT_MS, ::replaced)
+        if (isPlay && plays == play) onWaiting(false)
         return when {
-            !clear -> false.also { log.i { "Dropped $command: the server is unreachable" } }
-            pauses != pausesBefore -> false.also { log.i { "Dropped $command: a later pause replaced it" } }
+            replaced() -> false.also { log.i { "Dropped $command: a later command replaced it" } }
+            !clear -> false.also {
+                log.i { "Dropped $command: the server is unreachable" }
+                if (isPlay) onPlayFailed()
+            }
             else -> {
                 beforeSend()
                 requests.all { request ->
@@ -133,36 +151,77 @@ internal class LocalCommandQueue(
         }
     }
 
+    /** False if the session and the queued commands were not ready within [waitMs]. */
+    private suspend fun awaitClear(waitMs: Long, replaced: () -> Boolean): Boolean =
+        withTimeoutOrNull(waitMs) {
+            combine(isReady, pending, interrupts) { ready, queued, _ -> replaced() || ready && !queued }
+                .first { it }
+        } != null
+
     /** Another play request replaces the plain Play: stop sending that one again. */
     fun supersede() {
         plays++
+        interrupts.value++
         _playAttempt.value = 0
+        onWaiting(false)
+        onSending(false)
     }
 
     /**
      * A plain Play the server refuses is sent again, up to [PLAY_ATTEMPTS] times in all: a radio
-     * stream that does not deliver audio in time is refused, and can work on the next try. A Pause,
-     * a Stop or a newer play ends the retries.
+     * stream that does not deliver audio in time is refused, and can work on the next try. One
+     * that lost its answer with the connection is looked up first, and sent again only if it did
+     * not start. A Pause, a Stop or a newer play ends the retries.
      */
     private suspend fun sendPlay(request: Request): Result<Answer> {
         supersede()
         val play = plays
         val pausesBefore = pauses
         fun wanted() = plays == play && pauses == pausesBefore
+        onSending(true)
         try {
             var attempt = 1
+            var outages = 0
             while (true) {
                 _playAttempt.value = attempt
+                val left = isReady.value
                 val result = send(request)
                 val refused = result.getOrNull()?.isError == true
-                if (!refused || attempt == PLAY_ATTEMPTS || !wanted()) return result
-                log.w { "${request.command} refused by the server (attempt $attempt/$PLAY_ATTEMPTS)" }
-                delay(PLAY_RETRY_PAUSE_MS)
-                if (!wanted()) return result
-                attempt++
+                when {
+                    !wanted() -> return result
+                    result.isFailure -> {
+                        log.w { "${request.command} lost with the connection: ${result.exceptionOrNull()?.message}" }
+                        onWaiting(true)
+                        requestRecovery()
+                        val back = awaitClear(PLAY_WAIT_MS) { !wanted() }
+                        if (!wanted()) return result
+                        if (back && left && startedAfterAll()) return Result.success(Answer(JsonObject(emptyMap())))
+                        if (!wanted()) return result
+                        onWaiting(false)
+                        if (!back || ++outages > MAX_OUTAGES) {
+                            onPlayFailed()
+                            return result
+                        }
+                    }
+                    !refused -> return result
+                    attempt == PLAY_ATTEMPTS -> {
+                        onPlayFailed()
+                        return result
+                    }
+                    else -> {
+                        log.w { "${request.command} refused by the server (attempt $attempt/$PLAY_ATTEMPTS)" }
+                        delay(PLAY_RETRY_PAUSE_MS)
+                        if (!wanted()) return result
+                        attempt++
+                    }
+                }
             }
         } finally {
-            if (plays == play) _playAttempt.value = 0
+            if (plays == play) {
+                _playAttempt.value = 0
+                onWaiting(false)
+                onSending(false)
+            }
         }
     }
 
@@ -223,6 +282,10 @@ internal class LocalCommandQueue(
 
         /** The request gate's own budget: long enough to bring back a session torn down for idleness. */
         const val SEND_OR_DROP_WAIT_MS = 10_000L
+
+        /** A plain Play is worth waiting for: a drive through a gap in coverage takes a while. */
+        const val PLAY_WAIT_MS = 120_000L
+        private const val MAX_OUTAGES = 5
     }
 }
 

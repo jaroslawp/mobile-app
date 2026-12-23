@@ -4,7 +4,7 @@ import io.music_assistant.client.data.model.client.items.AudioSource
 import io.music_assistant.client.ui.compose.common.DataState
 
 /** What a play request starts, and whether it was given up. */
-data class PlayTarget(val name: String, val failed: Boolean = false)
+data class PlayTarget(val name: String, val failed: Boolean = false, val waiting: Boolean = false)
 
 data class PlayerData(
     val player: Player,
@@ -26,9 +26,13 @@ data class PlayerData(
      */
     val isConnectingToPlay: Boolean
         get() = !isPlayFailed && (
-            playAttempt > 0 && (playTarget != null || playAttempt > 1) ||
+            isWaitingForConnection ||
+                playAttempt > 0 && (playTarget != null || playAttempt > 1) ||
                 (pendingPlay || playRequestPending) && !player.isPlaying
             )
+
+    /** A play request waits for the server to be reachable again. */
+    val isWaitingForConnection: Boolean get() = playTarget?.waiting == true
 
     /** The requested item did not start: shown for a moment before anything else. */
     val isPlayFailed: Boolean get() = playTarget?.failed == true

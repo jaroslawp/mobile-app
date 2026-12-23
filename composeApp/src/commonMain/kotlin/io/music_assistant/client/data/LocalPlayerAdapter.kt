@@ -18,6 +18,7 @@ import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.nextMovesQueue
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.playStartedAfterAll
 import io.music_assistant.client.data.share.DeviceAudioSource
 import io.music_assistant.client.settings.SendspinPlayerSettings
 import io.music_assistant.client.settings.SettingsRepository
@@ -70,6 +71,13 @@ import musicassistantclient.composeapp.generated.resources.sendspin_failed_unpai
 import org.jetbrains.compose.resources.getString
 import kotlin.coroutines.CoroutineContext
 import io.music_assistant.sendspin.api.SendspinPlayer as SendspinPlayerApi
+
+/** How a plain Play reports what the user should see. */
+interface PlainPlayStatus {
+    fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean)
+    fun failed(queueOrPlayerId: String, name: String)
+    fun sending(queueOrPlayerId: String, sending: Boolean)
+}
 
 /**
  * App side of the local (Sendspin) player. Owns the [SendspinPlayer] through
@@ -199,8 +207,26 @@ class LocalPlayerAdapter(
         send = apiClient::sendRequest,
         scope = this,
         onRejected = ::revertOptimisticToggle,
+        onWaiting = { waiting -> currentItemName { id, name -> playStatus.waiting(id, name, waiting) } },
+        onPlayFailed = { currentItemName { id, name -> playStatus.failed(id, name) } },
+        onSending = { sending -> currentItemName { id, _ -> playStatus.sending(id, sending) } },
+        startedAfterAll = {
+            localPlayerData.value?.queueId?.let { apiClient.playStartedAfterAll(it) } == true
+        },
         requestRecovery = apiClient::requestCommandRecovery,
     )
+
+    /** Where a plain Play shows that it waits or was given up. Set with the play dispatcher. */
+    var playStatus: PlainPlayStatus = object : PlainPlayStatus {
+        override fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean) = Unit
+        override fun failed(queueOrPlayerId: String, name: String) = Unit
+        override fun sending(queueOrPlayerId: String, sending: Boolean) = Unit
+    }
+
+    private fun currentItemName(report: (queueOrPlayerId: String, name: String) -> Unit) {
+        val data = localPlayerData.value ?: return
+        report(data.queueOrPlayerId, data.queueInfo?.currentItem?.track?.displayName.orEmpty())
+    }
     private var pendingPlayTimeoutJob: Job? = null
     private var pausedByInterruption = false
 
@@ -443,6 +469,12 @@ class LocalPlayerAdapter(
      */
     fun takeInterrupted(queueOrPlayerId: String): String? =
         interrupted?.takeIf { ownsQueue(queueOrPlayerId) }?.also { interrupted = null }
+
+    /** A paused item started all the same: pause once more. */
+    fun pauseAgain(queueOrPlayerId: String) {
+        if (!ownsQueue(queueOrPlayerId)) return
+        localPlayerData.value?.let { handleLocalCommand(it, PlayerAction.Pause) }
+    }
 
     /** Platform remote command (Control Center, lock screen, CarPlay). */
     fun onRemoteCommand(command: String) {

@@ -20,6 +20,7 @@ import musicassistantclient.composeapp.generated.resources.media_unknown_track
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
 import musicassistantclient.composeapp.generated.resources.play_status_failed
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
+import musicassistantclient.composeapp.generated.resources.play_status_waiting
 import org.jetbrains.compose.resources.getString
 
 /**
@@ -46,6 +47,7 @@ class MediaSessionStrings internal constructor(
     val previous: String,
     val connecting: String,
     val failed: String,
+    val waiting: String,
     private val retryingTemplate: String,
     val episodeNumbers: EpisodeNumberFormat,
     private val artistOnPlayerTemplate: String,
@@ -76,6 +78,7 @@ class MediaSessionStrings internal constructor(
             previous = getString(Res.string.media_action_previous),
             connecting = getString(Res.string.play_status_connecting),
             failed = getString(Res.string.play_status_failed),
+            waiting = getString(Res.string.play_status_waiting),
             retryingTemplate = getString(Res.string.play_status_retrying),
             episodeNumbers = EpisodeNumberFormat.load(),
             artistOnPlayerTemplate = getString(Res.string.media_artist_on_player),
