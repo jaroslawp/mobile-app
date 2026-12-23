@@ -614,12 +614,22 @@ class MainDataSource(
                 localPlayerController.localPlayerData,
                 combine(
                     _favoriteOverrides,
-                    combine(playDispatcher.busyQueueIds, playDispatcher.attempts, ::Pair),
+                    combine(
+                        playDispatcher.busyQueueIds,
+                        playDispatcher.attempts,
+                        localPlayerController.playAttempt,
+                        ::Triple,
+                    ),
                     queueItemsStore.items,
                     ::Triple,
                 ),
             ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, queueItems) ->
-                val (busyQueueIds, playAttempts) = busyAndAttempts
+                // A plain Play being retried counts as a running play request of the local queue.
+                val (dispatched, dispatchedAttempts, plainAttempt) = busyAndAttempts
+                val plainQueue = localData?.queueOrPlayerId?.takeIf { plainAttempt > 0 }
+                val busyQueueIds = if (plainQueue != null) dispatched + plainQueue else dispatched
+                val playAttempts =
+                    if (plainQueue != null) dispatchedAttempts + (plainQueue to plainAttempt) else dispatchedAttempts
                 PlayerBuildInputs(
                     players,
                     sortedIds,
@@ -693,7 +703,9 @@ class MainDataSource(
                             // play is cleared after 10 s, so the check has to come after that.)
                             delay(12_000)
                             val later = localPlayer.value
-                            if (later != null && !later.player.isPlaying && !later.pendingPlay) {
+                            // A Play that is still being retried is left to finish.
+                            val retrying = localPlayerController.playAttempt.value > 0
+                            if (later != null && !retrying && !later.player.isPlaying && !later.pendingPlay) {
                                 playDispatcher.lastRequest(later.queueOrPlayerId)?.let {
                                     log.i { "Plain Play did not start anything - playing the last media again" }
                                     playDispatcher.play(it)
