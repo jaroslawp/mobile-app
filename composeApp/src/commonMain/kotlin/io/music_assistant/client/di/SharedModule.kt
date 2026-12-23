@@ -15,6 +15,7 @@ import io.music_assistant.client.data.LocalPlayerAdapter
 import io.music_assistant.client.data.LocalPlayerEndpoints
 import io.music_assistant.client.data.LocalPlayerFactory
 import io.music_assistant.client.data.MainDataSource
+import io.music_assistant.client.data.PlainPlayStatus
 import io.music_assistant.client.data.PlayerPositionTracker
 import io.music_assistant.client.data.PlayerRequestFactory
 import io.music_assistant.client.data.RemoteVolumeTarget
@@ -29,6 +30,7 @@ import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayLinkRunner
 import io.music_assistant.client.data.play.PlayRequest
+import io.music_assistant.client.data.play.playStartedAfterAll
 import io.music_assistant.client.data.repository.AiRadioRepository
 import io.music_assistant.client.data.repository.BookmarkRepository
 import io.music_assistant.client.data.repository.ItemRefresher
@@ -258,6 +260,9 @@ fun sharedModule(
                 apiClient = apiClient,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 beforeSend = localPlayer::prepareQueue,
+                isReady = apiClient.isReadyForCommands,
+                startedAfterAll = { queueId, uri -> apiClient.playStartedAfterAll(queueId, uri) },
+                pauseAgain = localPlayer::pauseAgain,
                 hasNothingToResume = localPlayer::hasNothingToResume,
                 afterGiveUp = { queueId ->
                     localPlayer.takeInterrupted(queueId)?.let { uri ->
@@ -269,11 +274,25 @@ fun sharedModule(
                     ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
                 },
             ).also { dispatcher ->
+                localPlayer.playStatus = object : PlainPlayStatus {
+                    override fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean) =
+                        dispatcher.showWaiting(queueOrPlayerId, name, waiting)
+                    override fun failed(queueOrPlayerId: String, name: String) =
+                        dispatcher.showPlayFailed(queueOrPlayerId, name)
+                    override fun sending(queueOrPlayerId: String, sending: Boolean) =
+                        dispatcher.showSending(queueOrPlayerId, sending)
+                }
                 localPlayer.onTransport = { queueId, action ->
                     when (action) {
-                        PlayerAction.Play -> dispatcher.retryFailed(queueId)
-                        PlayerAction.Pause, PlayerAction.Stop, PlayerAction.Next, PlayerAction.Previous -> {
+                        PlayerAction.Play -> dispatcher.retryFailed(queueId) || dispatcher.resume(queueId)
+                        PlayerAction.Pause, PlayerAction.Stop -> {
                             dispatcher.dismissFailure(queueId)
+                            dispatcher.stop(queueId)
+                            false
+                        }
+                        PlayerAction.Next, PlayerAction.Previous -> {
+                            dispatcher.dismissFailure(queueId)
+                            dispatcher.forgetLeftInQueue(queueId)
                             false
                         }
                         else -> false

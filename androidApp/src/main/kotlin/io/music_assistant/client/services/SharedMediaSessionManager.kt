@@ -48,6 +48,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -60,10 +61,12 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.DurationUnit
 
 /**
@@ -111,6 +114,9 @@ internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
 
 /** How long a server error stays on the media session. */
 internal const val TRANSIENT_ERROR_MS = 8_000L
+
+/** As long as a plain Play waits for the server. */
+internal const val HELD_PLAY_WAIT_MS = 120_000L
 
 /**
  * Stable numeric id for a queue slot, used both as each [MediaSessionCompat.QueueItem]'s id
@@ -233,6 +239,11 @@ class SharedMediaSessionManager(
         _autoHostActive.value = _hostBound.value || carConnection.connected.value
     }
 
+    // A Play that came before there was any player to give it to (a car that starts playback
+    // as it connects to a cold app), kept until one appears.
+    private val _holdingPlay = MutableStateFlow(false)
+    private var heldPlay: Job? = null
+
     /**
      * True while the car is connected but there is no local player at all (the user disabled
      * it, or it has not come up). The session must then present nothing: it is deactivated,
@@ -244,7 +255,9 @@ class SharedMediaSessionManager(
      * case is covered too. The debounce rides out Sendspin bootstrap at car-connect time.
      */
     val sessionBlocked: StateFlow<Boolean> =
-        combine(autoHostActive, dataSource.localPlayer) { auto, player -> auto && player == null }
+        combine(autoHostActive, dataSource.localPlayer, _holdingPlay) { auto, player, holding ->
+            auto && player == null && !holding
+        }
             .debounce(SESSION_BLOCK_DEBOUNCE_MS)
             .stateIn(managerScope, SharingStarted.Eagerly, false)
 
@@ -279,6 +292,8 @@ class SharedMediaSessionManager(
         refCount--
         logger.i { "release — refCount=$refCount" }
         if (refCount <= 0) {
+            heldPlay?.cancel()
+            _holdingPlay.value = false
             writerScope?.cancel()
             writerScope = null
             mediaSession?.release()
@@ -344,6 +359,8 @@ class SharedMediaSessionManager(
         // writers below always see a non-null [strings].
         scope.launch {
             strings = MediaSessionStrings.load()
+            // A Play kept before the labels were there gets its title now.
+            writeStartingToSession()
             launchPlaybackWriter(scope)
             launchQueueWriter(scope)
             launchBlockWriter(scope)
@@ -516,10 +533,12 @@ class SharedMediaSessionManager(
             }
 
             override fun onPlayFromMediaId(mediaId: String?, extras: Bundle?) {
+                dropHeldPlay()
                 autoPlayHandler?.onPlayFromMediaId(mediaId, extras)
             }
 
             override fun onPlayFromSearch(query: String?, extras: Bundle?) {
+                dropHeldPlay()
                 autoPlayHandler?.onPlayFromSearch(query, extras)
             }
 
@@ -580,7 +599,70 @@ class SharedMediaSessionManager(
         }
 
     private fun act(action: PlayerAction) {
-        currentPlayer()?.let { dataSource.playerAction(it, action) }
+        if (action != PlayerAction.Play) dropHeldPlay()
+        val player = currentPlayer()
+        when {
+            player != null -> dataSource.playerAction(player, action)
+            action == PlayerAction.Play -> holdPlay()
+        }
+    }
+
+    private fun holdPlay() {
+        dropHeldPlay()
+        logger.i { "Play before there is a player: kept" }
+        _holdingPlay.value = true
+        writeStartingToSession()
+        heldPlay = managerScope.launch {
+            val player = withTimeoutOrNull(HELD_PLAY_WAIT_MS) {
+                combine(autoHostActive, dataSource.localPlayer, dataSource.nowPlayingPlayer) { auto, local, any ->
+                    if (auto) local else any
+                }.filterNotNull().first()
+            }
+            _holdingPlay.value = false
+            if (player == null) {
+                logger.w { "No player appeared: the kept Play is dropped" }
+                writeNotStartingToSession()
+            } else {
+                dataSource.playerAction(player, PlayerAction.Play)
+            }
+        }
+    }
+
+    /** A later command replaces a kept Play. */
+    private fun dropHeldPlay() {
+        heldPlay?.cancel()
+        heldPlay = null
+        if (_holdingPlay.value) {
+            _holdingPlay.value = false
+            writeNotStartingToSession()
+        }
+    }
+
+    /** Says that the kept Play is being worked on; an error on show says more, so it stays. */
+    @Synchronized
+    private fun writeStartingToSession() {
+        val session = mediaSession ?: return
+        if (!_holdingPlay.value || currentError != null) return
+        session.isActive = true
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(SESSION_TRANSPORT_ACTIONS)
+                .setState(PlaybackStateCompat.STATE_BUFFERING, 0, 0f)
+                .build(),
+        )
+        strings?.let {
+            session.setMetadata(
+                MediaMetadataCompat.Builder()
+                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, it.connecting)
+                    .build(),
+            )
+        }
+    }
+
+    @Synchronized
+    private fun writeNotStartingToSession() {
+        val session = mediaSession ?: return
+        if (currentError == null && lastData == null) writeIdleToSession(session)
     }
 
     /**
@@ -725,6 +807,7 @@ class SharedMediaSessionManager(
     private fun statusText(data: MediaNotificationData): String? = when {
         data.playFailed -> strings?.failed
         !data.isBuffering -> null
+        data.playWaiting -> strings?.waiting
         data.playAttempt > 1 -> strings?.retrying(data.playAttempt, PlayDispatcher.MAX_ATTEMPTS)
         else -> strings?.connecting
     }
@@ -777,6 +860,7 @@ class SharedMediaSessionManager(
         session.isActive = true
         currentError?.let { writeErrorToSession(it) }
             ?: lastData?.let { writePlaybackToSession(it, lastBitmap, lastMultiPlayer) }
+        writeStartingToSession()
     }
 
     private fun writeErrorToSession(error: ErrorState) {
