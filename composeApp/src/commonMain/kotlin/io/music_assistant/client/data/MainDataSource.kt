@@ -368,11 +368,11 @@ class MainDataSource(
             _favoriteOverrides,
             queueItemsStore.items,
             // The car and the notification read this flow: they need the running play request too.
-            combine(playDispatcher.busyQueueIds, playDispatcher.attempts, localPlayerController.playAttempt, ::Triple),
+            combine(playDispatcher.busyQueueIds, playDispatcher.attempts, ::Pair),
             playDispatcher.targets,
-        ) { data, overrides, queueItems, (dispatched, dispatchedAttempts, plainAttempt), targets ->
+        ) { data, overrides, queueItems, (dispatched, attempts), targets ->
             data?.let {
-                val attempt = maxOf(plainAttempt, dispatchedAttempts[it.queueOrPlayerId] ?: 0)
+                val attempt = attempts[it.queueOrPlayerId] ?: 0
                 applyFavoriteOverride(it.withQueueItems(queueItems), overrides).copy(
                     playRequestPending = attempt > 0 || it.queueOrPlayerId in dispatched,
                     playAttempt = attempt,
@@ -628,22 +628,12 @@ class MainDataSource(
                 localPlayerController.localPlayerData,
                 combine(
                     _favoriteOverrides,
-                    combine(
-                        playDispatcher.busyQueueIds,
-                        playDispatcher.attempts,
-                        localPlayerController.playAttempt,
-                        ::Triple,
-                    ),
+                    combine(playDispatcher.busyQueueIds, playDispatcher.attempts, ::Pair),
                     combine(queueItemsStore.items, playDispatcher.targets, ::Pair),
                     ::Triple,
                 ),
             ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, itemsAndTargets) ->
-                // A plain Play being retried counts as a running play request of the local queue.
-                val (dispatched, dispatchedAttempts, plainAttempt) = busyAndAttempts
-                val plainQueue = localData?.queueOrPlayerId?.takeIf { plainAttempt > 0 }
-                val busyQueueIds = if (plainQueue != null) dispatched + plainQueue else dispatched
-                val playAttempts =
-                    if (plainQueue != null) dispatchedAttempts + (plainQueue to plainAttempt) else dispatchedAttempts
+                val (busyQueueIds, playAttempts) = busyAndAttempts
                 PlayerBuildInputs(
                     players,
                     sortedIds,
@@ -713,20 +703,6 @@ class MainDataSource(
                         if (now != null && !now.player.isPlaying && !now.pendingPlay) {
                             log.i { "Connection back: the local player was playing before the loss - sending Play" }
                             playerAction(now, PlayerAction.Play)
-                            // The server can refuse a plain Play after a reconnect ("media item
-                            // could not be found"), for example when it lost the queue. If the
-                            // player is still silent 12 s later, start the last media again. (A pending
-                            // play is cleared after 10 s, so the check has to come after that.)
-                            delay(12_000)
-                            val later = localPlayer.value
-                            // A Play that is still being retried is left to finish.
-                            val retrying = localPlayerController.playAttempt.value > 0
-                            if (later != null && !retrying && !later.player.isPlaying && !later.pendingPlay) {
-                                playDispatcher.lastRequest(later.queueOrPlayerId)?.let {
-                                    log.i { "Plain Play did not start anything - playing the last media again" }
-                                    playDispatcher.play(it)
-                                }
-                            }
                         }
                     }
                 } else if (ready) {
