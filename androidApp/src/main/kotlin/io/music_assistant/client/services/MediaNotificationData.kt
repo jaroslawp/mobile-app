@@ -59,6 +59,8 @@ data class MediaNotificationData(
     val playTarget: String? = null,
     // [playTarget] did not start.
     val playFailed: Boolean = false,
+    // The play waits for the server to be reachable.
+    val playWaiting: Boolean = false,
 ) {
     // Something to present: playback, a title, or a queue slot. Without any of them the
     // session is idle, and a host must not draw an "Unknown Track" card.
@@ -136,6 +138,7 @@ data class MediaNotificationData(
             playAttempt = playerData.playAttempt,
             playTarget = playerData.playTarget?.name,
             playFailed = playerData.isPlayFailed,
+            playWaiting = playerData.isWaitingForConnection,
             )
         }
 

@@ -47,6 +47,47 @@ class LocalCommandQueueTest {
     private val refused = Answer(buildJsonObject { put("error_code", JsonPrimitive(999)) })
 
     @Test
+    fun anOfflinePlayWaitsForTheConnectionAndSaysSo() = runTest {
+        val waits = mutableListOf<Boolean>()
+        var failures = 0
+        val queue = LocalCommandQueue(
+            ready,
+            ::record,
+            backgroundScope,
+            onWaiting = { waits += it },
+            onPlayFailed = { failures++ },
+        ) { recoveries++ }
+        ready.value = false
+        val play = launch { queue.sendOrDrop(listOf(request("players/cmd/play"))) }
+        advanceTimeBy(60_000)
+        assertEquals(true, waits.last())
+        assertEquals(emptyList(), sent)
+        ready.value = true
+        play.join()
+        assertEquals(listOf("players/cmd/play"), sent)
+        assertEquals(false, waits.last())
+
+        ready.value = false
+        queue.sendOrDrop(listOf(request("players/cmd/play")))
+        assertEquals(1, failures)
+    }
+
+    @Test
+    fun aPlayThatLostItsAnswerIsNotSentTwiceWhenItStarted() = runTest {
+        val queue = LocalCommandQueue(
+            ready,
+            ::record,
+            backgroundScope,
+            startedAfterAll = { true },
+        ) { recoveries++ }
+        failSends = true
+
+        queue.sendOrDrop(listOf(request("players/cmd/play")))
+
+        assertEquals(listOf("players/cmd/play"), sent)
+    }
+
+    @Test
     fun aRefusedPlayIsSentThreeTimes() = runTest {
         val queue = queue(backgroundScope)
         answer = refused

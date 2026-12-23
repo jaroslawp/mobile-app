@@ -19,7 +19,6 @@ import io.music_assistant.client.auto.MediaIds
 import io.music_assistant.client.auto.androidAutoLog
 import io.music_assistant.client.auto.toUri
 import io.music_assistant.client.data.MainDataSource
-import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.utils.DataConnectionState
 import io.music_assistant.client.utils.SessionState
 import kotlinx.coroutines.CoroutineScope
@@ -168,7 +167,7 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
                 // and a named item says itself that it could not be played.
                 val player = dataSource.localPlayer.value
                 val attempt = player?.playAttempt ?: 0
-                if (player?.playTarget != null || attempt in 1..<PlayDispatcher.MAX_ATTEMPTS) return@collect
+                if (player?.playTarget != null || attempt > 0) return@collect
                 androidAutoLog.w { "Server error shown on the media session: $message" }
                 sharedSession.showTransientError(message.take(MAX_ERROR_CHARS))
             }
