@@ -19,6 +19,7 @@ import io.music_assistant.client.auto.MediaIds
 import io.music_assistant.client.auto.androidAutoLog
 import io.music_assistant.client.auto.toUri
 import io.music_assistant.client.data.MainDataSource
+import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.utils.DataConnectionState
 import io.music_assistant.client.utils.SessionState
 import kotlinx.coroutines.CoroutineScope
@@ -163,6 +164,11 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
     private fun observeServerErrors() {
         scope.launch {
             errorBus.broadcast.collect { message ->
+                // While the play is going to be tried again, the screen keeps saying "Retrying",
+                // and a named item says itself that it could not be played.
+                val player = dataSource.localPlayer.value
+                val attempt = player?.playAttempt ?: 0
+                if (player?.playTarget != null || attempt in 1..<PlayDispatcher.MAX_ATTEMPTS) return@collect
                 androidAutoLog.w { "Server error shown on the media session: $message" }
                 sharedSession.showTransientError(message.take(MAX_ERROR_CHARS))
             }

@@ -723,6 +723,7 @@ class SharedMediaSessionManager(
      * "Retrying 2/3…"), or null. Session metadata (car) and notification (shade) both use it.
      */
     private fun statusText(data: MediaNotificationData): String? = when {
+        data.playFailed -> strings?.failed
         !data.isBuffering -> null
         data.playAttempt > 1 -> strings?.retrying(data.playAttempt, PlayDispatcher.MAX_ATTEMPTS)
         else -> strings?.connecting
@@ -732,7 +733,9 @@ class SharedMediaSessionManager(
     // appended for remote players when multiple players are active.
     private fun artistMetadata(data: MediaNotificationData, multiPlayer: Boolean): String {
         // While a status is shown in the title, the line below names what is being started.
-        if (statusText(data) != null) return data.stationName?.takeIf { it.isNotBlank() } ?: data.name ?: ""
+        if (statusText(data) != null) {
+            return data.playTarget ?: data.stationName?.takeIf { it.isNotBlank() } ?: data.name ?: ""
+        }
         val artist = data.chapterName ?: data.artist ?: strings?.unknownArtist ?: ""
         val player = data.playerName?.takeIf { multiPlayer } ?: return artist
         return strings?.artistWithPlayer(artist, player) ?: artist
@@ -901,13 +904,15 @@ internal fun buildMediaSessionMetadata(
         sameMetadataLabel(it, title) || sameMetadataLabel(it, data.artist)
     }
     if (status != null) {
-        // Status in the title line, what is being started (station or title) below it.
+        // Status in the title line, what is being started below it. The picture of the previous
+        // item would name the wrong one.
+        val starting = data.playTarget ?: station ?: data.name ?: ""
         return MediaMetadataCompat.Builder()
             .putString(MediaMetadataCompat.METADATA_KEY_TITLE, status)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, status)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, station ?: data.name ?: "")
-            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, station ?: data.name ?: "")
-            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, starting)
+            .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, starting)
+            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap.takeIf { data.playTarget == null })
             .build()
     }
     return MediaMetadataCompat.Builder()

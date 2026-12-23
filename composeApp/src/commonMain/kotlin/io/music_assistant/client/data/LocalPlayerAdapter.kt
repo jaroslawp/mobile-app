@@ -204,6 +204,9 @@ class LocalPlayerAdapter(
     private var pendingPlayTimeoutJob: Job? = null
     private var pausedByInterruption = false
 
+    /** What was playing when a play request for this player left, while nothing has started since. */
+    private var interrupted: String? = null
+
     private val outputHeld: Boolean get() = localState.value.held
 
     private fun hold(held: Boolean) {
@@ -295,6 +298,7 @@ class LocalPlayerAdapter(
         when (event) {
             is PlayerEvent.PlaybackStarted -> {
                 pausedByInterruption = false
+                interrupted = null
                 localPlayerData.value?.queueInfo?.id?.let(positionTracker::confirmPlaying)
                 confirmLocalPlaying()
             }
@@ -362,6 +366,8 @@ class LocalPlayerAdapter(
      */
     fun handleLocalCommand(data: PlayerData, action: PlayerAction) {
         val resolved = playerRequestFactory.resolve(data, resolveLocalToggle(data, action))
+        // A pause by the user during the switch means: stay quiet.
+        if (resolved == PlayerAction.Pause || resolved == PlayerAction.Stop) interrupted = null
         if (resolved.movesPlayback) {
             sendOrDrop(data, resolved)
             return
@@ -412,6 +418,10 @@ class LocalPlayerAdapter(
      */
     suspend fun prepareQueue(queueOrPlayerId: String) {
         if (!ownsQueue(queueOrPlayerId)) return
+        // The server stops this while it opens the new item: remember it, in case that fails.
+        localPlayerData.value?.takeIf { it.player.isPlaying }
+            ?.let { (it.queueInfo?.currentItem?.track as? AppMediaItem)?.uri }
+            ?.let { interrupted = it }
         commands.supersede()
         hold(false)
         if (player.state.value is PlayerState.Connected) return
@@ -420,6 +430,13 @@ class LocalPlayerAdapter(
             player.state.first { it is PlayerState.Connected }
         }
     }
+
+    /**
+     * A play request failed for good: the address of what it interrupted, once. It has to be
+     * played by name: the server's queue already holds the item that failed.
+     */
+    fun takeInterrupted(queueOrPlayerId: String): String? =
+        interrupted?.takeIf { ownsQueue(queueOrPlayerId) }?.also { interrupted = null }
 
     /** Platform remote command (Control Center, lock screen, CarPlay). */
     fun onRemoteCommand(command: String) {

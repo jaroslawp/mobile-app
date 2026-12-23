@@ -103,6 +103,31 @@ class PlayDispatcherTest {
     }
 
     @Test
+    fun `giving up is reported once and not for a replaced request`() = runTest {
+        val client = GatedClient()
+        val gaveUp = mutableListOf<String>()
+        val dispatcher = PlayDispatcher(client, backgroundScope, afterGiveUp = { gaveUp += it })
+        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        client.answer(refusal)
+        runCurrent()
+        dispatcher.play(play("b"))
+        advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
+        repeat(PlayDispatcher.MAX_ATTEMPTS) {
+            client.answer(refusal)
+            runCurrent()
+            advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
+        }
+        assertEquals(emptyList(), gaveUp)
+        advanceTimeBy(PlayDispatcher.FAILED_NOTICE_MS)
+        runCurrent()
+
+        assertEquals(listOf(QUEUE), gaveUp)
+    }
+
+    @Test
     fun `a newer tap ends the retries of the older one`() = runTest {
         val client = GatedClient()
         val dispatcher = PlayDispatcher(client, backgroundScope)

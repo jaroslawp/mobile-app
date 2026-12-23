@@ -55,11 +55,15 @@ data class MediaNotificationData(
     val isBuffering: Boolean = false,
     // Attempt number of the running play request (2 or 3 = asked again).
     val playAttempt: Int = 0,
+    // Name of what is being started, when it is not (yet) what the other fields describe.
+    val playTarget: String? = null,
+    // [playTarget] did not start.
+    val playFailed: Boolean = false,
 ) {
     // Something to present: playback, a title, or a queue slot. Without any of them the
     // session is idle, and a host must not draw an "Unknown Track" card.
     // A pending play counts too, so the car can show "Connecting…".
-    val hasNowPlaying: Boolean get() = isPlaying || name != null || longItemId != null || isBuffering
+    val hasNowPlaying: Boolean get() = isPlaying || name != null || longItemId != null || isBuffering || playFailed
 
     companion object {
         /**
@@ -128,8 +132,10 @@ data class MediaNotificationData(
                 ?.takeIf { it.isNotBlank() },
             isSeekable = currentQueueTrack?.mediaType != MediaType.RADIO &&
                 playerData.externalSource?.canSeek != false,
-            isBuffering = (playerData.pendingPlay || playerData.playRequestPending) && !playerData.player.isPlaying,
+            isBuffering = playerData.isConnectingToPlay,
             playAttempt = playerData.playAttempt,
+            playTarget = playerData.playTarget?.name,
+            playFailed = playerData.isPlayFailed,
             )
         }
 
