@@ -52,7 +52,7 @@ android {
 
     buildTypes {
         // Local test build: its own app id, so it installs next to the Play Store app.
-        // Its name is in src/debug/res/values/strings.xml.
+        // Its icon is in src/debug/res/drawable.
         debug {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
