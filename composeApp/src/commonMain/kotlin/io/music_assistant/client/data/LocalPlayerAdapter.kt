@@ -350,6 +350,9 @@ class LocalPlayerAdapter(
         }
     }
 
+    /** Attempt number of the plain Play being sent for the local player, or 0. */
+    val playAttempt: StateFlow<Int> get() = commands.playAttempt
+
     // --- Command entry (canonical local-player command surface) ---
 
     /**
@@ -409,6 +412,7 @@ class LocalPlayerAdapter(
      */
     suspend fun prepareQueue(queueOrPlayerId: String) {
         if (!ownsQueue(queueOrPlayerId)) return
+        commands.supersede()
         hold(false)
         if (player.state.value is PlayerState.Connected) return
         apiClient.requestCommandRecovery()
