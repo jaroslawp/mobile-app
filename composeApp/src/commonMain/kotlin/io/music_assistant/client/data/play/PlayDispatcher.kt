@@ -3,9 +3,11 @@ package io.music_assistant.client.data.play
 import co.touchlab.kermit.Logger
 import io.music_assistant.client.api.Request
 import io.music_assistant.client.api.ServiceClient
+import io.music_assistant.client.data.model.client.PlayTarget
 import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.client.RepeatMode
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -40,8 +42,14 @@ import kotlinx.coroutines.withTimeoutOrNull
 class PlayDispatcher(
     private val apiClient: ServiceClient,
     private val scope: CoroutineScope,
+    private val resolveName: suspend (uri: String) -> String? = { null },
+    private val afterGiveUp: suspend (queueId: String) -> Unit = {},
     private val beforeSend: suspend (queueId: String) -> Unit = {},
 ) {
+    /** The item being started per queue, while its request runs and shortly after it failed. */
+    val targets = MutableStateFlow<Map<String, PlayTarget>>(emptyMap())
+    private val failureNotices = mutableMapOf<String, Job>()
+
     private val log = Logger.withTag("Session.PlayDispatch")
 
     private data class Lane(
@@ -73,6 +81,8 @@ class PlayDispatcher(
 
     /** Enqueues synchronously, so taps keep their order whatever thread the worker runs on. */
     fun play(request: PlayRequest) {
+        failureNotices.remove(request.queueOrPlayerId)?.cancel()
+        targets.update { if (it[request.queueOrPlayerId]?.failed == true) it - request.queueOrPlayerId else it }
         val queueId = request.queueOrPlayerId
         // Only requests that start playback: repeating "add to queue" or "play next" would duplicate items.
         if (request.option != QueueOption.ADD && request.option != QueueOption.NEXT) {
@@ -96,7 +106,13 @@ class PlayDispatcher(
                 val next = takeNext(queueId) ?: return
                 beforeSend(queueId)
                 if (next.playsAudiobook) disableRepeat(queueId)
-                sendWithRetries(queueId, next)
+                val naming = announce(queueId, next)
+                try {
+                    sendWithRetries(queueId, next)
+                } finally {
+                    naming?.cancel()
+                    targets.update { if (it[queueId]?.failed == true) it else it - queueId }
+                }
             }
         } catch (e: Throwable) {
             // Only app-scope cancellation or a broken no-throw contract of sendRequest gets here.
@@ -148,9 +164,33 @@ class PlayDispatcher(
                     else -> return
                 }
             }
-            if (attempt > MAX_ATTEMPTS) log.w { "$queueId: giving up after $MAX_ATTEMPTS attempts" }
+            if (attempt > MAX_ATTEMPTS) {
+                log.w { "$queueId: giving up after $MAX_ATTEMPTS attempts" }
+                if (!hasWaiting(queueId)) reportFailure(queueId)
+            }
         } finally {
             attempts.update { it - queueId }
+        }
+    }
+
+    /** Looks up what [request] starts, so the screens can name it. "Add" and "play next" start nothing. */
+    private fun announce(queueId: String, request: PlayRequest): Job? {
+        if (request.option == QueueOption.ADD || request.option == QueueOption.NEXT) return null
+        val uri = request.startItem?.takeIf { "://" in it } ?: request.media.firstOrNull() ?: return null
+        return scope.launch {
+            resolveName(uri)?.let { name -> targets.update { it + (queueId to PlayTarget(name)) } }
+        }
+    }
+
+    /** Says which item failed for [FAILED_NOTICE_MS], then lets [afterGiveUp] act. A new [play] ends it. */
+    private fun reportFailure(queueId: String) {
+        targets.update { current ->
+            current[queueId]?.let { current + (queueId to it.copy(failed = true)) } ?: current
+        }
+        failureNotices[queueId] = scope.launch {
+            delay(FAILED_NOTICE_MS)
+            targets.update { it - queueId }
+            afterGiveUp(queueId)
         }
     }
 
@@ -201,5 +241,6 @@ class PlayDispatcher(
         const val OUTAGE_RETRIES = 40 // about two minutes
         const val OUTAGE_RETRY_PAUSE_MS = 3_000L
         const val REFUSAL_RETRY_PAUSE_MS = 2_000L
+        const val FAILED_NOTICE_MS = 6_000L
     }
 }

@@ -24,9 +24,11 @@ import io.music_assistant.client.data.announcement.AnnouncementRepository
 import io.music_assistant.client.data.factory.MediaItemFactory
 import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
+import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayLinkRunner
+import io.music_assistant.client.data.play.PlayRequest
 import io.music_assistant.client.data.repository.AiRadioRepository
 import io.music_assistant.client.data.repository.BookmarkRepository
 import io.music_assistant.client.data.repository.ItemRefresher
@@ -103,6 +105,9 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import org.koin.core.module.dsl.singleOf
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.core.qualifier.named
@@ -246,10 +251,20 @@ fun sharedModule(
             )
         }
         single {                            // Sole play_media sender; requests outlive the screen
+            val apiClient = get<ServiceClient>()
             PlayDispatcher(
-                apiClient = get(),
+                apiClient = apiClient,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 beforeSend = get<LocalPlayerAdapter>()::prepareQueue,
+                afterGiveUp = { queueId ->
+                    get<LocalPlayerAdapter>().takeInterrupted(queueId)?.let { uri ->
+                        get<PlayDispatcher>().play(PlayRequest(queueId, listOf(uri), QueueOption.REPLACE))
+                    }
+                },
+                resolveName = { uri ->
+                    val item = apiClient.sendRequest(Request.Library.itemByUri(uri)).getOrNull()?.result
+                    ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
+                },
             )
         }
         single {                            // Play links of the deep links and the iOS App Intents

@@ -112,6 +112,7 @@ import musicassistantclient.composeapp.generated.resources.cd_playing
 import musicassistantclient.composeapp.generated.resources.cd_transcript
 import musicassistantclient.composeapp.generated.resources.chapter_progress
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_failed
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.player_needs_setup
 import musicassistantclient.composeapp.generated.resources.player_power_on
@@ -212,7 +213,7 @@ fun CompactPlayerItem(
 
             // Track info
             val poweredOff = item.player.isPoweredOff
-            val connecting = item.isConnectingToPlay()
+            val connecting = item.isConnectingToPlay || item.isPlayFailed
             val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
                 ?.let { it to it }
                 ?: trackNameAndContentDescription(currentMedia?.title)
@@ -241,7 +242,7 @@ fun CompactPlayerItem(
                     overflow = TextOverflow.Ellipsis,
                 )
                 // Powered off: no subtitle line.
-                if (!poweredOff) {
+                if (!poweredOff && item.playTarget == null) {
                     (chapterName ?: currentMedia?.subtitle)?.let {
                         Text(
                             modifier = Modifier
@@ -427,7 +428,7 @@ fun FullPlayerItem(
 
         // Track info
         val poweredOff = item.player.isPoweredOff
-        val connecting = item.isConnectingToPlay()
+        val connecting = item.isConnectingToPlay || item.isPlayFailed
         val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
             ?.let { it to it }
             // An input of the device, such as a TV input, can report no title: name the source.
@@ -532,7 +533,8 @@ fun FullPlayerItem(
                     // RenderThread's native stack (SIGSEGV in HWUI prepareTree) — no-subtitle radios
                     // hit this. The empty Text still reserves one line; it just doesn't scroll.
                     // Chapter mode uses the active chapter name as the subtitle.
-                    val subtitle = currentChapter?.displayName ?: currentMedia?.subtitle
+                    val subtitle = (currentChapter?.displayName ?: currentMedia?.subtitle)
+                        .takeIf { item.playTarget == null }
                     Text(
                         modifier = Modifier.fillMaxWidth()
                             .then(onSubtitleClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
@@ -971,15 +973,16 @@ object FullPlayerSemantics {
  * car session use the same ones.
  */
 @Composable
-private fun PlayerData.connectingLabel(): String =
-    if (playAttempt > 1) {
+private fun PlayerData.connectingLabel(): String {
+    val status = if (isPlayFailed) {
+        stringResource(Res.string.play_status_failed)
+    } else if (playAttempt > 1) {
         stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
     } else {
         stringResource(Res.string.play_status_connecting)
     }
-
-private fun PlayerData.isConnectingToPlay(): Boolean =
-    (pendingPlay || playRequestPending) && !player.isPlaying
+    return playTarget?.let { "$status ${it.name}" } ?: status
+}
 
 private val previewPoweredOffColors = PlayerColors(dominant = Color.DarkGray, controlTint = Color.White)
 
