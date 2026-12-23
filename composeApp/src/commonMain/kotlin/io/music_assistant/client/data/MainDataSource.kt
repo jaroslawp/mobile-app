@@ -11,6 +11,7 @@ import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
 import io.music_assistant.client.data.model.client.ImageType
+import io.music_assistant.client.data.model.client.PlayTarget
 import io.music_assistant.client.data.model.client.Player
 import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.PlayerFilter
@@ -119,12 +120,14 @@ internal fun List<PlayerData>.withPlayRequestsPending(
     localBusyQueueIds: Set<String>,
     serverQueues: List<QueueInfo>,
     attempts: Map<String, Int> = emptyMap(),
+    targets: Map<String, PlayTarget> = emptyMap(),
 ): List<PlayerData> {
     val busy = localBusyQueueIds + serverQueues.filter { it.playActionInProgress }.map { it.id }
     return map {
         it.copy(
             playRequestPending = it.queueOrPlayerId in busy,
             playAttempt = attempts[it.queueOrPlayerId] ?: 0,
+            playTarget = targets[it.queueOrPlayerId],
         )
     }
 }
@@ -208,6 +211,7 @@ class MainDataSource(
         val busyQueueIds: Set<String>,
         val playAttempts: Map<String, Int>,
         val queueItems: Map<String, QueueItems>,
+        val playTargets: Map<String, PlayTarget>,
     )
 
     /** Local (Sendspin) player lifecycle, state and commands live in the controller. */
@@ -363,8 +367,18 @@ class MainDataSource(
             localPlayerController.localPlayerData,
             _favoriteOverrides,
             queueItemsStore.items,
-        ) { data, overrides, queueItems ->
-            data?.let { applyFavoriteOverride(it.withQueueItems(queueItems), overrides) }
+            // The car and the notification read this flow: they need the running play request too.
+            combine(playDispatcher.busyQueueIds, playDispatcher.attempts, localPlayerController.playAttempt, ::Triple),
+            playDispatcher.targets,
+        ) { data, overrides, queueItems, (dispatched, dispatchedAttempts, plainAttempt), targets ->
+            data?.let {
+                val attempt = maxOf(plainAttempt, dispatchedAttempts[it.queueOrPlayerId] ?: 0)
+                applyFavoriteOverride(it.withQueueItems(queueItems), overrides).copy(
+                    playRequestPending = attempt > 0 || it.queueOrPlayerId in dispatched,
+                    playAttempt = attempt,
+                    playTarget = targets[it.queueOrPlayerId],
+                )
+            }
         }.stateIn(this, SharingStarted.Eagerly, null)
 
     /** Local player paired with the chapter every system-media channel presents. */
@@ -620,10 +634,10 @@ class MainDataSource(
                         localPlayerController.playAttempt,
                         ::Triple,
                     ),
-                    queueItemsStore.items,
+                    combine(queueItemsStore.items, playDispatcher.targets, ::Pair),
                     ::Triple,
                 ),
-            ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, queueItems) ->
+            ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, itemsAndTargets) ->
                 // A plain Play being retried counts as a running play request of the local queue.
                 val (dispatched, dispatchedAttempts, plainAttempt) = busyAndAttempts
                 val plainQueue = localData?.queueOrPlayerId?.takeIf { plainAttempt > 0 }
@@ -638,7 +652,8 @@ class MainDataSource(
                     favOverrides,
                     busyQueueIds,
                     playAttempts,
-                    queueItems,
+                    itemsAndTargets.first,
+                    itemsAndTargets.second,
                 )
             }
                 .debounce(Timings.EVENT_DEBOUNCE) // Small debounce to batch rapid updates, but don't delay initial load
@@ -660,6 +675,7 @@ class MainDataSource(
                                 input.busyQueueIds,
                                 input.playAttempts,
                                 input.queueItems,
+                                input.playTargets,
                                 oldValues,
                             ),
                         )
@@ -1071,6 +1087,7 @@ class MainDataSource(
         busyQueueIds: Set<String>,
         playAttempts: Map<String, Int>,
         queueItems: Map<String, QueueItems>,
+        playTargets: Map<String, PlayTarget>,
         oldValues: DataState<List<PlayerData>>,
     ): List<PlayerData> {
         val merged = mergePlayerDataList(
@@ -1087,7 +1104,7 @@ class MainDataSource(
         // independent (currentMedia vs queue.currentItem.track.favorite), so order is free.
         return merged
             .map { applyNowPlayingArtwork(it) }
-            .withPlayRequestsPending(busyQueueIds, queues, playAttempts)
+            .withPlayRequestsPending(busyQueueIds, queues, playAttempts, playTargets)
             .let { list ->
                 if (favoriteOverrides.isEmpty()) {
                     list

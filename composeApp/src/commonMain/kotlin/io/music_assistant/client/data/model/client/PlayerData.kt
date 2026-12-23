@@ -3,6 +3,9 @@ package io.music_assistant.client.data.model.client
 import io.music_assistant.client.data.model.client.items.AudioSource
 import io.music_assistant.client.ui.compose.common.DataState
 
+/** What a play request starts, and whether it was given up. */
+data class PlayTarget(val name: String, val failed: Boolean = false)
+
 data class PlayerData(
     val player: Player,
     val queue: DataState<Queue>,
@@ -14,7 +17,22 @@ data class PlayerData(
     val playRequestPending: Boolean = false,
     /** Attempt number of the running play request (0 = none, 1 = first try). */
     val playAttempt: Int = 0,
+    /** The item a play request of this app starts, once its name is known. */
+    val playTarget: PlayTarget? = null,
 ) {
+    /**
+     * Something was asked for and does not sound yet. A named [playTarget] counts even while the
+     * player still plays the previous item.
+     */
+    val isConnectingToPlay: Boolean
+        get() = !isPlayFailed && (
+            playAttempt > 0 && (playTarget != null || playAttempt > 1) ||
+                (pendingPlay || playRequestPending) && !player.isPlaying
+            )
+
+    /** The requested item did not start: shown for a moment before anything else. */
+    val isPlayFailed: Boolean get() = playTarget?.failed == true
+
     val playerId = player.id
     val queueInfo = (queue as? DataState.Data)?.data?.info
     val queueItems = (queue as? DataState.Data)?.data?.items
@@ -61,6 +79,7 @@ data class PlayerData(
             pendingPlay = other.pendingPlay,
             playRequestPending = other.playRequestPending,
             playAttempt = other.playAttempt,
+            playTarget = other.playTarget,
         )
     }
 
