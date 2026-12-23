@@ -6,6 +6,7 @@ import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.server.StubServiceClient
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -15,8 +16,6 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PlayDispatcherTest {
@@ -88,76 +87,121 @@ class PlayDispatcherTest {
     }
 
     @Test
-    fun `a refused request is sent three times and then dropped`() = runTest {
+    fun `a quick refusal is asked again once`() = runTest {
         val client = GatedClient()
-        val dispatcher = PlayDispatcher(client, backgroundScope)
+        val dispatcher = PlayDispatcher(client, backgroundScope, resolveName = { "Station" })
 
         dispatcher.play(play("a"))
         runCurrent()
         repeat(PlayDispatcher.MAX_ATTEMPTS) {
-            client.answer(Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) })))
+            client.answer(refusal())
             runCurrent()
             advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
         }
 
-        assertEquals(listOf("a", "a", "a"), client.sentMedia)
+        assertEquals(listOf("a", "a"), client.sentMedia)
         assertEquals(emptySet(), dispatcher.busyQueueIds.value)
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
     }
 
     @Test
-    fun `giving up is reported once and not for a replaced request`() = runTest {
+    fun `a refusal after a long wait is final and Play asks again`() = runTest {
         val client = GatedClient()
-        val gaveUp = mutableListOf<String>()
-        val dispatcher = PlayDispatcher(client, backgroundScope, afterGiveUp = { gaveUp += it })
-        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
-
-        dispatcher.play(play("a"))
-        runCurrent()
-        client.answer(refusal)
-        runCurrent()
-        dispatcher.play(play("b"))
-        advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
-        repeat(PlayDispatcher.MAX_ATTEMPTS) {
-            client.answer(refusal)
-            runCurrent()
-            advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
-        }
-        assertEquals(emptyList(), gaveUp)
-        advanceTimeBy(PlayDispatcher.FAILED_NOTICE_MS)
-        runCurrent()
-
-        assertEquals(listOf(QUEUE), gaveUp)
-    }
-
-    @Test
-    fun `with nothing to resume the failure stays until Play asks again`() = runTest {
-        val client = GatedClient()
-        val gaveUp = mutableListOf<String>()
         val dispatcher = PlayDispatcher(
             client,
             backgroundScope,
             resolveName = { "Station" },
-            afterGiveUp = { gaveUp += it },
-            hasNothingToResume = { true },
+            timeSource = testScheduler.timeSource,
         )
-        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
 
         dispatcher.play(play("a"))
         runCurrent()
-        repeat(PlayDispatcher.MAX_ATTEMPTS) {
-            client.answer(refusal)
-            runCurrent()
+        advanceTimeBy(PlayDispatcher.QUICK_REFUSAL_MS + 1)
+        client.answer(refusal())
+        advanceTimeBy(PlayDispatcher.READY_WAIT_MS)
+        assertEquals(listOf("a"), client.sentMedia)
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
+
+        dispatcher.playPressed(QUEUE, PLAYER, "Other")
+        runCurrent()
+        assertEquals(listOf("a", "a"), client.sentMedia)
+        assertEquals(false, dispatcher.targets.value[QUEUE]?.failed)
+    }
+
+    @Test
+    fun `no answer is not followed by a second copy`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope, resolveName = { "Station" })
+
+        dispatcher.play(play("a"))
+        runCurrent()
+        advanceTimeBy(PlayDispatcher.ANSWER_TIMEOUT_MS * 3)
+
+        assertEquals(listOf("a"), client.sentMedia)
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
+    }
+
+    @Test
+    fun `Play pressed again and again sends one request`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope)
+
+        repeat(5) { dispatcher.playPressed(QUEUE, PLAYER, "Station") }
+        runCurrent()
+        repeat(5) { dispatcher.playPressed(QUEUE, PLAYER, "Station") }
+        runCurrent()
+
+        assertEquals(listOf("players/cmd/play"), client.sentCommands)
+        assertEquals("Station", dispatcher.targets.value[QUEUE]?.name)
+        client.answer()
+        runCurrent()
+        assertEquals(null, dispatcher.targets.value[QUEUE])
+    }
+
+    @Test
+    fun `a player that is not registered yet uses up no attempt`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope, timeSource = testScheduler.timeSource)
+
+        dispatcher.playPressed(QUEUE, PLAYER, "Station")
+        runCurrent()
+        repeat(3) {
+            client.answer(refusal(10))
             advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
         }
-        advanceTimeBy(PlayDispatcher.FAILED_NOTICE_MS * 10)
+        client.answer()
         runCurrent()
-        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
-        assertEquals(emptyList(), gaveUp)
 
-        assertTrue(dispatcher.retryFailed(QUEUE))
+        assertEquals(4, client.sentCommands.size)
+        assertEquals(null, dispatcher.targets.value[QUEUE])
+    }
+
+    @Test
+    fun `Play without a connection waits for it and says so`() = runTest {
+        val client = GatedClient()
+        val ready = MutableStateFlow(false)
+        val dispatcher = PlayDispatcher(client, backgroundScope, isReady = ready)
+
+        dispatcher.playPressed(QUEUE, PLAYER, "Station")
         runCurrent()
-        assertEquals(false, dispatcher.targets.value[QUEUE]?.failed)
-        assertFalse(dispatcher.retryFailed(QUEUE))
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.waiting)
+        assertEquals(emptyList(), client.sentCommands)
+
+        ready.value = true
+        runCurrent()
+        assertEquals(listOf("players/cmd/play"), client.sentCommands)
+    }
+
+    @Test
+    fun `without a connection Play is given up after a while`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope, isReady = MutableStateFlow(false))
+
+        dispatcher.playPressed(QUEUE, PLAYER, "Station")
+        advanceTimeBy(PlayDispatcher.READY_WAIT_MS + 1)
+
+        assertEquals(emptyList(), client.sentCommands)
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
     }
 
     @Test
@@ -281,11 +325,11 @@ class PlayDispatcherTest {
     }
 
     @Test
-    fun `a pause ends the retries and pauses a request that starts anyway`() = runTest {
+    fun `a pause ends the sending and pauses a request that starts anyway`() = runTest {
         val client = GatedClient()
         val paused = mutableListOf<String>()
         val dispatcher = PlayDispatcher(client, backgroundScope, pauseAgain = { paused += it })
-        val refusal = Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(2)) }))
+        val refusal = refusal()
 
         dispatcher.play(play("a"))
         runCurrent()
@@ -310,12 +354,11 @@ class PlayDispatcherTest {
         val paused = mutableListOf<String>()
         val dispatcher = PlayDispatcher(client, backgroundScope, pauseAgain = { paused += it })
 
-        assertFalse(dispatcher.resume(QUEUE))
         dispatcher.play(play("a"))
         runCurrent()
-        assertTrue(dispatcher.resume(QUEUE))
+        dispatcher.playPressed(QUEUE, PLAYER, "")
         dispatcher.stop(QUEUE)
-        assertTrue(dispatcher.resume(QUEUE))
+        dispatcher.playPressed(QUEUE, PLAYER, "")
         client.answer()
         runCurrent()
 
@@ -348,6 +391,10 @@ class PlayDispatcherTest {
 
     private companion object {
         const val QUEUE = "queue"
+        const val PLAYER = "player"
+
+        fun refusal(code: Int = 2) =
+            Result.success(Answer(buildJsonObject { put("error_code", JsonPrimitive(code)) }))
         const val REPEAT = "player_queues/repeat"
         const val PLAY_MEDIA = "player_queues/play_media"
 

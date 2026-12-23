@@ -24,6 +24,8 @@ data class PlayRequest(
      * [startItem] applies. Server 2.11 only (schema 95); see `LibrarySortRepository.trackListingMenu`.
      */
     val sort: SortOption? = null,
+    /** Set for the local player's Play, which names no media: the player to resume. */
+    val resumePlayerId: String? = null,
 ) {
     /** True when [media] holds an audiobook or an audiobook series (`<provider>://<media type>/<id>`). */
     val playsAudiobook: Boolean

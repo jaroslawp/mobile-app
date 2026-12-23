@@ -1,13 +1,13 @@
 package io.music_assistant.client.data.play
 
 import co.touchlab.kermit.Logger
+import io.music_assistant.client.api.Answer
 import io.music_assistant.client.api.Request
 import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.data.model.client.PlayTarget
 import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.client.RepeatMode
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -23,55 +23,45 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonPrimitive
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.TimeSource
 
 /**
- * The single sender of `player_queues/play_media`, for every surface (screens, Android Auto,
- * CarPlay).
+ * The single sender of everything that starts playback: `player_queues/play_media` of every
+ * surface (screens, Android Auto, CarPlay) and the local player's Play.
+ *
+ * The server runs the play actions of a queue one at a time, never cancels a running one, and
+ * makes a Pause wait behind it. So each queue has one lane: at most one request on the server
+ * and a waiting list that [coalesce] keeps short. Asking again for what is already being
+ * started adds nothing. Lanes of different queues are independent.
  *
  * Requests run in the app [scope], not the caller's: the server answers only after it has
  * resolved the media and started playback, which can take tens of seconds, and leaving the
  * screen must not abandon the request.
  *
- * Each queue has one lane: one request on the server and a waiting list that [coalesce]
- * keeps short. The server serializes play actions per queue and never cancels a running
- * one, so sending a burst of taps would only make it play each of them in turn. Lanes of
- * different queues are independent.
- *
  * [beforeSend] runs before each request leaves, with its queue id. The local player uses it
  * to bring its audio link up first: the server rejects a play for a player it cannot reach.
  */
+@Suppress("TooManyFunctions")
 class PlayDispatcher(
     private val apiClient: ServiceClient,
     private val scope: CoroutineScope,
     private val resolveName: suspend (uri: String) -> String? = { null },
-    private val afterGiveUp: suspend (queueId: String) -> Unit = {},
-    private val hasNothingToResume: (queueId: String) -> Boolean = { false },
     private val isReady: StateFlow<Boolean> = MutableStateFlow(true),
+    private val requestRecovery: () -> Unit = {},
     private val startedAfterAll: suspend (queueId: String, uri: String?) -> Boolean = { _, _ -> false },
     private val pauseAgain: (queueId: String) -> Unit = {},
+    private val beforeResume: suspend (queueId: String) -> Unit = {},
+    private val timeSource: TimeSource = TimeSource.Monotonic,
     private val beforeSend: suspend (queueId: String) -> Unit = {},
 ) {
-    /** The item being started per queue, while its request runs and shortly after it failed. */
+    /** What is being started per queue, or could not be. */
     val targets = MutableStateFlow<Map<String, PlayTarget>>(emptyMap())
-    private val failureNotices = mutableMapOf<String, Job>()
 
-    /** Queues whose failure notice is about a plain Play: Play just tries it again. */
-    private val plainFailures = mutableSetOf<String>()
-
-    /**
-     * Name of a failed item that the server's queue may still hold while it reports the previous
-     * one as current: what a plain Play would really start.
-     */
-    private val leftInQueue = mutableMapOf<String, String>()
-
-    /** Queues whose running request was paused: not sent again, and paused if it starts anyway. */
-    private val stopped = MutableStateFlow<Set<String>>(emptySet())
-
-    /** What a paused request showed, to show it again if Play takes the pause back. */
-    private val stoppedTargets = mutableMapOf<String, PlayTarget>()
-
-    /** Queues whose target names what a plain Play is being sent for. */
-    private val plainSending = mutableSetOf<String>()
+    /** Attempt number (1..[MAX_ATTEMPTS]) of the request running per queue. */
+    val attempts = MutableStateFlow<Map<String, Int>>(emptyMap())
 
     private val log = Logger.withTag("Session.PlayDispatch")
 
@@ -82,6 +72,24 @@ class PlayDispatcher(
 
     /** A queue has a lane exactly while its worker runs; both change only inside `update`. */
     private val lanes = MutableStateFlow<Map<String, Lane>>(emptyMap())
+
+    /** Queues whose running request was paused: not sent again, and paused if it starts anyway. */
+    private val stopped = MutableStateFlow<Set<String>>(emptySet())
+
+    /** The newest request that starts playback per queue: only its name may be shown. */
+    private val latest = MutableStateFlow<Map<String, PlayRequest>>(emptyMap())
+
+    /** The request behind a shown failure: Play asks for it again. */
+    private val failed = MutableStateFlow<Map<String, PlayRequest>>(emptyMap())
+
+    /** What a paused request showed, to show it again if Play takes the pause back. */
+    private val stoppedTargets = MutableStateFlow<Map<String, PlayTarget>>(emptyMap())
+
+    /**
+     * Name of an item that did not start, or was paused while starting: the server's queue may
+     * hold it while it reports the previous one as current, and a plain Play starts it.
+     */
+    private val leftInQueue = MutableStateFlow<Map<String, String>>(emptyMap())
 
     /** Queues with a request on the server or waiting for it. */
     val busyQueueIds: StateFlow<Set<String>> = lanes
@@ -97,19 +105,69 @@ class PlayDispatcher(
     /** The queue of every request [play] accepts, once per request, coalesced or not. */
     val accepted: SharedFlow<String> = _accepted
 
-    /** The last request of each queue, to start the same media again after the server lost the queue. */
-    private val lastRequests = MutableStateFlow<Map<String, PlayRequest>>(emptyMap())
-
-    fun lastRequest(queueId: String): PlayRequest? = lastRequests.value[queueId]
-
     /** Enqueues synchronously, so taps keep their order whatever thread the worker runs on. */
-    fun play(request: PlayRequest) {
-        dismissFailure(request.queueOrPlayerId)
-        leftInQueue -= request.queueOrPlayerId
+    fun play(request: PlayRequest) = enqueue(request, currentName = "")
+
+    /**
+     * The local player's Play. While something is being started it adds nothing (after [stop] it
+     * takes the pause back), after a failure it asks for the failed item again, and else it
+     * resumes [playerId], whose current item is [currentName].
+     */
+    fun playPressed(queueId: String, playerId: String, currentName: String) {
+        val lane = lanes.value[queueId]
+        if (lane?.inProgress?.startsPlayback == true) {
+            if (queueId in stopped.value && lane.waiting.isEmpty()) {
+                stopped.update { it - queueId }
+                stoppedTargets.value[queueId]?.let { target -> targets.update { it + (queueId to target) } }
+            }
+            return
+        }
+        val again = failed.value[queueId]?.takeIf { targets.value[queueId]?.failed == true }
+        enqueue(
+            again ?: PlayRequest(queueId, emptyList(), option = null, resumePlayerId = playerId),
+            currentName,
+        )
+    }
+
+    /**
+     * Pause or Stop: what is being started is not sent again, waiting requests to start something
+     * are dropped, and it no longer shows as connecting.
+     */
+    fun stop(queueId: String) {
+        dismissFailure(queueId)
+        lanes.value[queueId]?.inProgress?.takeIf { it.startsPlayback } ?: return
+        lanes.update { current ->
+            current[queueId]?.let { lane ->
+                current + (queueId to lane.copy(waiting = lane.waiting.filterNot { it.startsPlayback }))
+            } ?: current
+        }
+        stopped.update { it + queueId }
+        targets.value[queueId]?.let { target ->
+            stoppedTargets.update { it + (queueId to target.copy(waiting = false)) }
+            remember(queueId, target.name)
+        }
+        targets.update { it - queueId }
+        attempts.update { it - queueId }
+        log.i { "$queueId: stopped while starting" }
+    }
+
+    /** Next or Previous: the server's queue moves on from the item that was left in it. */
+    fun skip(queueId: String) {
+        dismissFailure(queueId)
+        leftInQueue.update { it - queueId }
+    }
+
+    private fun dismissFailure(queueId: String) {
+        failed.update { it - queueId }
+        targets.update { if (it[queueId]?.failed == true) it - queueId else it }
+    }
+
+    private fun enqueue(request: PlayRequest, currentName: String) {
         val queueId = request.queueOrPlayerId
-        // Only requests that start playback: repeating "add to queue" or "play next" would duplicate items.
-        if (request.option != QueueOption.ADD && request.option != QueueOption.NEXT) {
-            lastRequests.update { it + (queueId to request) }
+        dismissFailure(queueId)
+        if (request.startsPlayback) {
+            stopped.update { it - queueId }
+            latest.update { it + (queueId to request) }
         }
         _accepted.tryEmit(queueId)
         var startWorker = false
@@ -120,22 +178,44 @@ class PlayDispatcher(
             current + (queueId to base.copy(waiting = coalesce(base.waiting, base.inProgress, request)))
         }.getValue(queueId)
         log.i { "$queueId: got $request; in progress=${lane.inProgress != null} waiting=${lane.waiting.size}" }
+        if (request.startsPlayback) announce(queueId, request, currentName)
         if (startWorker) scope.launch { drain(queueId) }
+    }
+
+    /** Shows the newest thing asked for, at once: also while an older request is still running. */
+    private fun announce(queueId: String, request: PlayRequest, currentName: String) {
+        if (request.resumePlayerId != null) {
+            val name = leftInQueue.value[queueId] ?: currentName
+            targets.update { it + (queueId to PlayTarget(name)) }
+            return
+        }
+        targets.update { it - queueId }
+        val uri = request.startItem?.takeIf { "://" in it } ?: request.media.firstOrNull() ?: return
+        scope.launch {
+            val name = resolveName(uri) ?: return@launch
+            val lane = lanes.value[queueId]
+            val pending = lane?.inProgress == request || lane?.waiting?.contains(request) == true
+            val wanted = latest.value[queueId] == request &&
+                queueId !in stopped.value &&
+                (pending || failed.value[queueId] == request)
+            if (!wanted) return@launch
+            targets.update { it + (queueId to (it[queueId] ?: PlayTarget(name)).copy(name = name)) }
+            if (failed.value[queueId] == request) remember(queueId, name)
+        }
     }
 
     private suspend fun drain(queueId: String) {
         try {
             while (true) {
                 val next = takeNext(queueId) ?: return
-                stopped.update { it - queueId }
-                beforeSend(queueId)
                 if (next.playsAudiobook) disableRepeat(queueId)
-                val naming = announce(queueId, next)
                 try {
-                    sendWithRetries(queueId, next)
+                    send(queueId, next)
                 } finally {
-                    naming?.cancel()
-                    targets.update { if (it[queueId]?.failed == true) it else it - queueId }
+                    attempts.update { it - queueId }
+                    if (!hasWaiting(queueId)) {
+                        targets.update { if (it[queueId]?.failed == true) it else it - queueId }
+                    }
                 }
             }
         } catch (e: Throwable) {
@@ -147,147 +227,100 @@ class PlayDispatcher(
     }
 
     /**
-     * A play the server has not answered within [ATTEMPT_TIMEOUT_MS] is
-     * sent again, up to [MAX_ATTEMPTS] times in all. The attempt number is published in
-     * [attempts] so the player bar can say "Retrying 2/3…". A transport failure (connection
-     * down) is retried without using up an attempt for a while; a refusal by the server uses one.
-     * Retries stop as soon as a newer request waits for the queue.
+     * Sends one request and sees it through. It is sent again only when the server cannot have
+     * started it: the connection dropped (and the queue does not play it), the player was not
+     * registered yet, or the refusal came quickly, as when a radio stream answers just too slowly
+     * for the server's probe. A refusal after the server's long wait for audio is final, and so
+     * is silence: another copy would only queue up behind the first.
      */
-    private suspend fun sendWithRetries(queueId: String, request: PlayRequest) {
-        var outageRetries = 0
+    private suspend fun send(queueId: String, request: PlayRequest) {
+        val starts = request.startsPlayback
         val uri = request.startItem?.takeIf { "://" in it } ?: request.media.singleOrNull()
-        try {
-            var attempt = 1
-            // A newer request for the queue replaces the retries of this one.
-            while (queueId !in stopped.value &&
-                attempt <= MAX_ATTEMPTS &&
-                (attempt + outageRetries == 1 || !hasWaiting(queueId))
-            ) {
-                attempts.update { it + (queueId to attempt) }
-                val left = isReady.value
-                val result = withTimeoutOrNull(ATTEMPT_TIMEOUT_MS) { apiClient.sendRequest(request.toRequest()) }
-                when {
-                    result == null -> {
-                        log.w { "$queueId: no answer to play_media within ${ATTEMPT_TIMEOUT_MS / 1000} s (attempt $attempt/$MAX_ATTEMPTS)" }
-                        attempt++
+        var refusals = 0
+        var outages = 0
+        var unavailable = 0
+        while (queueId !in stopped.value) {
+            if (!awaitReady(queueId)) return reportFailure(queueId, request)
+            if (request.resumePlayerId != null) beforeResume(queueId)
+            beforeSend(queueId)
+            if (queueId in stopped.value) return
+            if (starts) attempts.update { it + (queueId to refusals + 1) }
+            val left = isReady.value
+            val sentAt = timeSource.markNow()
+            val result = withTimeoutOrNull(ANSWER_TIMEOUT_MS) { apiClient.sendRequest(request.toRequest()) }
+            when {
+                result == null -> {
+                    log.w { "$queueId: no answer within ${ANSWER_TIMEOUT_MS / 1000} s" }
+                    if (starts && startedAfterAll(queueId, uri)) return pauseIfStopped(queueId)
+                    return reportFailure(queueId, request)
+                }
+
+                result.isFailure -> {
+                    log.w(result.exceptionOrNull()) { "$queueId: transport failure" }
+                    if (hasWaiting(queueId) || (!starts && left)) return
+                    if (++outages > MAX_OUTAGES) return reportFailure(queueId, request)
+                    markWaiting(queueId, true)
+                    delay(OUTAGE_RETRY_PAUSE_MS)
+                    if (!awaitReady(queueId)) return reportFailure(queueId, request)
+                    val started = starts && left && startedAfterAll(queueId, uri)
+                    markWaiting(queueId, false)
+                    if (started) return pauseIfStopped(queueId)
+                }
+
+                result.getOrNull().errorCode() != null -> {
+                    log.w { "$queueId: refused by the server: ${result.getOrNull()?.json}" }
+                    if (hasWaiting(queueId)) return
+                    if (result.getOrNull().errorCode() == PLAYER_UNAVAILABLE) {
+                        if (++unavailable > MAX_UNAVAILABLE) return reportFailure(queueId, request)
+                    } else {
+                        val quick = sentAt.elapsedNow() < QUICK_REFUSAL_MS.milliseconds
+                        if (++refusals >= MAX_ATTEMPTS || !quick) return reportFailure(queueId, request)
                     }
-                    result.isFailure -> {
-                        // Transport problem (connection down, not ready): the link is not the
-                        // station, so it does not use up an attempt. Wait for the connection for
-                        // OUTAGE_RETRIES pauses in all, then count each failure as one.
-                        log.w(result.exceptionOrNull()) {
-                            "$queueId: play_media transport failure (attempt $attempt/$MAX_ATTEMPTS)"
-                        }
-                        if (outageRetries < OUTAGE_RETRIES) outageRetries++ else attempt++
-                        if (!hasWaiting(queueId) && startedDespiteOutage(queueId, uri.takeIf { left })) {
-                            return pauseIfStopped(queueId)
-                        }
-                    }
-                    // The server refused the play. Some refusals are timing (the stream probe of a
-                    // radio station has a hard 5 s limit and some stations answer after about
-                    // 5.5 s), so it is asked again, as often as the other attempts. A refused
-                    // play_media changes nothing on the server, so asking again costs a few seconds.
-                    result.getOrNull()?.json?.containsKey("error_code") == true -> {
-                        log.w { "$queueId: play_media refused by the server (attempt $attempt/$MAX_ATTEMPTS): ${result.getOrNull()?.json}" }
-                        attempt++
-                        if (attempt <= MAX_ATTEMPTS) delay(REFUSAL_RETRY_PAUSE_MS)
-                    }
-                    else -> return pauseIfStopped(queueId)
+                    delay(REFUSAL_RETRY_PAUSE_MS)
+                }
+
+                else -> {
+                    if (starts) leftInQueue.update { it - queueId }
+                    return pauseIfStopped(queueId)
                 }
             }
-            if (attempt > MAX_ATTEMPTS && queueId !in stopped.value) {
-                log.w { "$queueId: giving up after $MAX_ATTEMPTS attempts" }
-                if (!hasWaiting(queueId)) reportFailure(queueId)
-            }
-        } finally {
-            attempts.update { it - queueId }
+            if (hasWaiting(queueId)) return
         }
     }
 
-    /** Looks up what [request] starts, so the screens can name it. "Add" and "play next" start nothing. */
-    private fun announce(queueId: String, request: PlayRequest): Job? {
-        if (request.option == QueueOption.ADD || request.option == QueueOption.NEXT) return null
-        val uri = request.startItem?.takeIf { "://" in it } ?: request.media.firstOrNull() ?: return null
-        return scope.launch {
-            resolveName(uri)?.let { name ->
-                if (queueId !in stopped.value) targets.update { it + (queueId to PlayTarget(name)) }
-            }
-        }
+    /** False if the session did not come back within [READY_WAIT_MS]. A stop or newer request ends the wait. */
+    private suspend fun awaitReady(queueId: String): Boolean {
+        if (isReady.value) return true
+        markWaiting(queueId, true)
+        requestRecovery()
+        val ended = withTimeoutOrNull(READY_WAIT_MS) {
+            combine(isReady, stopped, lanes) { ready, stops, lanes ->
+                ready || queueId in stops || lanes[queueId]?.waiting.orEmpty().isNotEmpty()
+            }.first { it }
+        } != null
+        markWaiting(queueId, false)
+        return ended
     }
 
-    /**
-     * Says which item failed. With something to go back to, for [FAILED_NOTICE_MS], then
-     * [afterGiveUp] acts; else until the user does something. A new [play] ends it either way.
-     */
-    private fun reportFailure(queueId: String) {
+    /** Says which item failed, until the next command. Nothing else is started by itself. */
+    private fun reportFailure(queueId: String, request: PlayRequest) {
+        if (!request.startsPlayback || queueId in stopped.value || hasWaiting(queueId)) return
+        log.w { "$queueId: giving up" }
+        failed.update { it + (queueId to request) }
+        targets.update {
+            it + (queueId to (it[queueId] ?: PlayTarget("")).copy(failed = true, waiting = false))
+        }
+        targets.value[queueId]?.let { remember(queueId, it.name) }
+    }
+
+    private fun remember(queueId: String, name: String) {
+        if (name.isNotEmpty()) leftInQueue.update { it + (queueId to name) }
+    }
+
+    private fun markWaiting(queueId: String, waiting: Boolean) {
+        if (hasWaiting(queueId)) return
         targets.update { current ->
-            current[queueId]?.let { current + (queueId to it.copy(failed = true)) } ?: current
-        }
-        targets.value[queueId]?.let { leftInQueue[queueId] = it.name }
-        if (hasNothingToResume(queueId)) return
-        failureNotices[queueId] = scope.launch {
-            delay(FAILED_NOTICE_MS)
-            targets.update { it - queueId }
-            afterGiveUp(queueId)
-        }
-    }
-
-    /** Ends a failure notice, and with it the return to the previous item. */
-    fun dismissFailure(queueId: String) {
-        failureNotices.remove(queueId)?.cancel()
-        plainFailures -= queueId
-        targets.update { if (it[queueId]?.failed == true) it - queueId else it }
-    }
-
-    /**
-     * Pause or Stop while an item is being started: it is not sent again, waiting requests to
-     * start something are dropped, and it no longer shows as connecting.
-     */
-    fun stop(queueId: String) {
-        val request = lanes.value[queueId]?.inProgress?.takeIf { it.startsPlayback } ?: return
-        lanes.update { current ->
-            current[queueId]?.let { lane ->
-                current + (queueId to lane.copy(waiting = lane.waiting.filterNot { it.startsPlayback }))
-            } ?: current
-        }
-        stopped.update { it + queueId }
-        targets.value[queueId]?.let {
-            stoppedTargets[queueId] = it.copy(waiting = false)
-            // The server's queue holds the item from now on, whether it starts or not.
-            leftInQueue[queueId] = it.name
-        }
-        targets.update { it - queueId }
-        attempts.update { it - queueId }
-        log.i { "$queueId: stopped while starting $request" }
-    }
-
-    /**
-     * Play while an item is being started adds nothing: a second request would only compete
-     * with the first. After [stop] it takes the pause back. False if nothing is being started.
-     */
-    fun resume(queueId: String): Boolean {
-        val lane = lanes.value[queueId]
-        if (lane?.inProgress?.startsPlayback != true) return false
-        if (queueId in stopped.value && lane.waiting.isEmpty()) {
-            stopped.update { it - queueId }
-            stoppedTargets.remove(queueId)?.let { target -> targets.update { it + (queueId to target) } }
-        }
-        return true
-    }
-
-    /** Next or Previous: the server's queue has moved on from the item that was left in it. */
-    fun forgetLeftInQueue(queueId: String) {
-        leftInQueue -= queueId
-    }
-
-    /** A plain Play is being sent, or no longer is: names the item if it is not the current one. */
-    fun showSending(queueId: String, sending: Boolean) {
-        if (sending) {
-            val name = leftInQueue[queueId] ?: return
-            plainSending += queueId
-            targets.update { it + (queueId to PlayTarget(name)) }
-        } else if (plainSending.remove(queueId)) {
-            targets.update { if (it[queueId]?.failed == false) it - queueId else it }
+            current[queueId]?.let { current + (queueId to it.copy(waiting = waiting)) } ?: current
         }
     }
 
@@ -295,61 +328,13 @@ class PlayDispatcher(
         if (queueId in stopped.value) pauseAgain(queueId)
     }
 
+    private fun hasWaiting(queueId: String) = !lanes.value[queueId]?.waiting.isNullOrEmpty()
+
     private val PlayRequest.startsPlayback
         get() = option != QueueOption.ADD && option != QueueOption.NEXT
 
-    /** Play while the failure is shown asks for the same item again. False if none is shown. */
-    fun retryFailed(queueId: String): Boolean {
-        val request = lastRequest(queueId)
-            ?.takeIf { targets.value[queueId]?.failed == true && queueId !in plainFailures }
-        request?.let(::play)
-        return request != null
-    }
-
-    /** A plain Play of this queue waits for the connection, or no longer does. */
-    fun showWaiting(queueId: String, name: String, waiting: Boolean) {
-        targets.update { current ->
-            val shown = current[queueId]
-            when {
-                waiting -> current + (queueId to PlayTarget(shown?.name ?: leftInQueue[queueId] ?: name, waiting = true))
-                shown?.waiting == true ->
-                    if (queueId in plainSending) current + (queueId to shown.copy(waiting = false)) else current - queueId
-                else -> current
-            }
-        }
-    }
-
-    /** A plain Play was given up. Shown until the next command: nothing else is left to start. */
-    fun showPlayFailed(queueId: String, name: String) {
-        dismissFailure(queueId)
-        targets.update { it + (queueId to PlayTarget(leftInQueue[queueId] ?: name, failed = true)) }
-        plainFailures += queueId
-    }
-
-    /**
-     * Pauses after a lost connection. True if the request, which had left for [uri], turns
-     * out to have started on the server, so it must not be sent again.
-     */
-    private suspend fun startedDespiteOutage(queueId: String, uri: String?): Boolean {
-        markWaiting(queueId, true)
-        delay(OUTAGE_RETRY_PAUSE_MS)
-        val back = withTimeoutOrNull(OUTAGE_RETRIES * OUTAGE_RETRY_PAUSE_MS) { isReady.first { it } } != null
-        val started = uri != null && back && startedAfterAll(queueId, uri)
-        markWaiting(queueId, false)
-        return started
-    }
-
-    /** Only an item with a known name says that it waits; "Connecting…" covers the others. */
-    private fun markWaiting(queueId: String, waiting: Boolean) {
-        targets.update { current ->
-            current[queueId]?.let { current + (queueId to it.copy(waiting = waiting)) } ?: current
-        }
-    }
-
-    private fun hasWaiting(queueId: String) = !lanes.value[queueId]?.waiting.isNullOrEmpty()
-
-    /** Attempt number (1..[MAX_ATTEMPTS]) of the play request running per queue. */
-    val attempts = MutableStateFlow<Map<String, Int>>(emptyMap())
+    private fun Answer?.errorCode(): Int? =
+        this?.json?.get("error_code")?.let { it.jsonPrimitive.intOrNull }
 
     /**
      * A repeating queue preloads its current audiobook as its own next item, from 0, and the
@@ -374,25 +359,32 @@ class PlayDispatcher(
         return next
     }
 
-    private fun PlayRequest.toRequest() = Request.Library.play(
-        media = media,
-        queueOrPlayerId = queueOrPlayerId,
-        option = option,
-        endlessMixMode = endlessMixMode,
-        startItem = startItem,
-        shuffle = shuffle,
-        startFromBeginning = startFromBeginning,
-        sort = sort,
-        startPosition = startPosition,
-    )
+    private fun PlayRequest.toRequest() = resumePlayerId
+        ?.let { Request.Player.simpleCommand(playerId = it, command = "play") }
+        ?: Request.Library.play(
+            media = media,
+            queueOrPlayerId = queueOrPlayerId,
+            option = option,
+            endlessMixMode = endlessMixMode,
+            startItem = startItem,
+            shuffle = shuffle,
+            startFromBeginning = startFromBeginning,
+            sort = sort,
+            startPosition = startPosition,
+        )
 
     companion object {
         /** Longer than the server's own 30 s wait for audio, so that its refusal arrives first. */
-        const val ATTEMPT_TIMEOUT_MS = 45_000L
-        const val MAX_ATTEMPTS = 3
-        const val OUTAGE_RETRIES = 40 // about two minutes
+        const val ANSWER_TIMEOUT_MS = 45_000L
+
+        /** A plain Play is worth waiting for: a drive through a gap in coverage takes a while. */
+        const val READY_WAIT_MS = 120_000L
+        const val MAX_ATTEMPTS = 2
+        const val QUICK_REFUSAL_MS = 15_000L
+        const val MAX_OUTAGES = 3
         const val OUTAGE_RETRY_PAUSE_MS = 3_000L
+        const val MAX_UNAVAILABLE = 10
         const val REFUSAL_RETRY_PAUSE_MS = 2_000L
-        const val FAILED_NOTICE_MS = 10_000L
+        private const val PLAYER_UNAVAILABLE = 10
     }
 }
