@@ -16,7 +16,6 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -43,82 +42,6 @@ class LocalCommandQueueTest {
 
     /** Runs the background collector and any replay spacing (advanceUntilIdle skips background-only work). */
     private fun TestScope.settle() = advanceTimeBy(1_000)
-
-    private val refused = Answer(buildJsonObject { put("error_code", JsonPrimitive(999)) })
-
-    @Test
-    fun anOfflinePlayWaitsForTheConnectionAndSaysSo() = runTest {
-        val waits = mutableListOf<Boolean>()
-        var failures = 0
-        val queue = LocalCommandQueue(
-            ready,
-            ::record,
-            backgroundScope,
-            onWaiting = { waits += it },
-            onPlayFailed = { failures++ },
-        ) { recoveries++ }
-        ready.value = false
-        val play = launch { queue.sendOrDrop(listOf(request("players/cmd/play"))) }
-        advanceTimeBy(60_000)
-        assertEquals(true, waits.last())
-        assertEquals(emptyList(), sent)
-        ready.value = true
-        play.join()
-        assertEquals(listOf("players/cmd/play"), sent)
-        assertEquals(false, waits.last())
-
-        ready.value = false
-        queue.sendOrDrop(listOf(request("players/cmd/play")))
-        assertEquals(1, failures)
-    }
-
-    @Test
-    fun aPlayThatLostItsAnswerIsNotSentTwiceWhenItStarted() = runTest {
-        val queue = LocalCommandQueue(
-            ready,
-            ::record,
-            backgroundScope,
-            startedAfterAll = { true },
-        ) { recoveries++ }
-        failSends = true
-
-        queue.sendOrDrop(listOf(request("players/cmd/play")))
-
-        assertEquals(listOf("players/cmd/play"), sent)
-    }
-
-    @Test
-    fun aRefusedPlayIsSentThreeTimes() = runTest {
-        val queue = queue(backgroundScope)
-        answer = refused
-        queue.sendOrDrop(listOf(request("players/cmd/play")))
-        assertEquals(List(3) { "players/cmd/play" }, sent)
-        assertEquals(0, queue.playAttempt.value)
-    }
-
-    @Test
-    fun aPauseEndsTheRetriesOfAPlay() = runTest {
-        val queue = queue(backgroundScope)
-        answer = refused
-        val play = launch { queue.sendOrDrop(listOf(request("players/cmd/play"))) }
-        runCurrent()
-        assertEquals(1, queue.playAttempt.value)
-        queue.sendOrQueue(PlayerAction.Pause, request("pause"))
-        play.join()
-        assertEquals(listOf("players/cmd/play", "pause"), sent)
-        assertEquals(0, queue.playAttempt.value)
-    }
-
-    @Test
-    fun aNewerPlayRequestEndsTheRetries() = runTest {
-        val queue = queue(backgroundScope)
-        answer = refused
-        val play = launch { queue.sendOrDrop(listOf(request("players/cmd/play"))) }
-        runCurrent()
-        queue.supersede()
-        play.join()
-        assertEquals(listOf("players/cmd/play"), sent)
-    }
 
     @Test
     fun commandQueuedDuringAnMaOnlyOutageIsSentOnceWhenReadinessReturns() = runTest {

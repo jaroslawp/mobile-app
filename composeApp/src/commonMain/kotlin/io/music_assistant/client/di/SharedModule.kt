@@ -15,7 +15,6 @@ import io.music_assistant.client.data.LocalPlayerAdapter
 import io.music_assistant.client.data.LocalPlayerEndpoints
 import io.music_assistant.client.data.LocalPlayerFactory
 import io.music_assistant.client.data.MainDataSource
-import io.music_assistant.client.data.PlainPlayStatus
 import io.music_assistant.client.data.PlayerPositionTracker
 import io.music_assistant.client.data.PlayerRequestFactory
 import io.music_assistant.client.data.RemoteVolumeTarget
@@ -25,11 +24,9 @@ import io.music_assistant.client.data.announcement.AnnouncementRepository
 import io.music_assistant.client.data.factory.MediaItemFactory
 import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
-import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayLinkRunner
-import io.music_assistant.client.data.play.PlayRequest
 import io.music_assistant.client.data.play.playStartedAfterAll
 import io.music_assistant.client.data.repository.AiRadioRepository
 import io.music_assistant.client.data.repository.BookmarkRepository
@@ -260,39 +257,33 @@ fun sharedModule(
                 apiClient = apiClient,
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 beforeSend = localPlayer::prepareQueue,
+                beforeResume = localPlayer::prepareResume,
                 isReady = apiClient.isReadyForCommands,
+                requestRecovery = apiClient::requestCommandRecovery,
                 startedAfterAll = { queueId, uri -> apiClient.playStartedAfterAll(queueId, uri) },
                 pauseAgain = localPlayer::pauseAgain,
-                hasNothingToResume = localPlayer::hasNothingToResume,
-                afterGiveUp = { queueId ->
-                    localPlayer.takeInterrupted(queueId)?.let { uri ->
-                        get<PlayDispatcher>().play(PlayRequest(queueId, listOf(uri), QueueOption.REPLACE))
-                    }
-                },
                 resolveName = { uri ->
                     val item = apiClient.sendRequest(Request.Library.itemByUri(uri)).getOrNull()?.result
                     ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull
                 },
             ).also { dispatcher ->
-                localPlayer.playStatus = object : PlainPlayStatus {
-                    override fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean) =
-                        dispatcher.showWaiting(queueOrPlayerId, name, waiting)
-                    override fun failed(queueOrPlayerId: String, name: String) =
-                        dispatcher.showPlayFailed(queueOrPlayerId, name)
-                    override fun sending(queueOrPlayerId: String, sending: Boolean) =
-                        dispatcher.showSending(queueOrPlayerId, sending)
-                }
-                localPlayer.onTransport = { queueId, action ->
+                localPlayer.onTransport = { data, action ->
+                    val queueId = data.queueOrPlayerId
                     when (action) {
-                        PlayerAction.Play -> dispatcher.retryFailed(queueId) || dispatcher.resume(queueId)
+                        PlayerAction.Play -> {
+                            dispatcher.playPressed(
+                                queueId = queueId,
+                                playerId = data.playerId,
+                                currentName = data.queueInfo?.currentItem?.track?.displayName.orEmpty(),
+                            )
+                            true
+                        }
                         PlayerAction.Pause, PlayerAction.Stop -> {
-                            dispatcher.dismissFailure(queueId)
                             dispatcher.stop(queueId)
                             false
                         }
                         PlayerAction.Next, PlayerAction.Previous -> {
-                            dispatcher.dismissFailure(queueId)
-                            dispatcher.forgetLeftInQueue(queueId)
+                            dispatcher.skip(queueId)
                             false
                         }
                         else -> false

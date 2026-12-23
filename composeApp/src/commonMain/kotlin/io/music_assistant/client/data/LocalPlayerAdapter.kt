@@ -18,7 +18,6 @@ import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.nextMovesQueue
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
-import io.music_assistant.client.data.play.playStartedAfterAll
 import io.music_assistant.client.data.share.DeviceAudioSource
 import io.music_assistant.client.settings.SendspinPlayerSettings
 import io.music_assistant.client.settings.SettingsRepository
@@ -71,13 +70,6 @@ import musicassistantclient.composeapp.generated.resources.sendspin_failed_unpai
 import org.jetbrains.compose.resources.getString
 import kotlin.coroutines.CoroutineContext
 import io.music_assistant.sendspin.api.SendspinPlayer as SendspinPlayerApi
-
-/** How a plain Play reports what the user should see. */
-interface PlainPlayStatus {
-    fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean)
-    fun failed(queueOrPlayerId: String, name: String)
-    fun sending(queueOrPlayerId: String, sending: Boolean)
-}
 
 /**
  * App side of the local (Sendspin) player. Owns the [SendspinPlayer] through
@@ -207,31 +199,10 @@ class LocalPlayerAdapter(
         send = apiClient::sendRequest,
         scope = this,
         onRejected = ::revertOptimisticToggle,
-        onWaiting = { waiting -> currentItemName { id, name -> playStatus.waiting(id, name, waiting) } },
-        onPlayFailed = { currentItemName { id, name -> playStatus.failed(id, name) } },
-        onSending = { sending -> currentItemName { id, _ -> playStatus.sending(id, sending) } },
-        startedAfterAll = {
-            localPlayerData.value?.queueId?.let { apiClient.playStartedAfterAll(it) } == true
-        },
         requestRecovery = apiClient::requestCommandRecovery,
     )
-
-    /** Where a plain Play shows that it waits or was given up. Set with the play dispatcher. */
-    var playStatus: PlainPlayStatus = object : PlainPlayStatus {
-        override fun waiting(queueOrPlayerId: String, name: String, waiting: Boolean) = Unit
-        override fun failed(queueOrPlayerId: String, name: String) = Unit
-        override fun sending(queueOrPlayerId: String, sending: Boolean) = Unit
-    }
-
-    private fun currentItemName(report: (queueOrPlayerId: String, name: String) -> Unit) {
-        val data = localPlayerData.value ?: return
-        report(data.queueOrPlayerId, data.queueInfo?.currentItem?.track?.displayName.orEmpty())
-    }
     private var pendingPlayTimeoutJob: Job? = null
     private var pausedByInterruption = false
-
-    /** What was playing when a play request for this player left, while nothing has started since. */
-    private var interrupted: String? = null
 
     private val outputHeld: Boolean get() = localState.value.held
 
@@ -324,7 +295,6 @@ class LocalPlayerAdapter(
         when (event) {
             is PlayerEvent.PlaybackStarted -> {
                 pausedByInterruption = false
-                interrupted = null
                 localPlayerData.value?.queueInfo?.id?.let(positionTracker::confirmPlaying)
                 confirmLocalPlaying()
             }
@@ -380,9 +350,6 @@ class LocalPlayerAdapter(
         }
     }
 
-    /** Attempt number of the plain Play being sent for the local player, or 0. */
-    val playAttempt: StateFlow<Int> get() = commands.playAttempt
-
     // --- Command entry (canonical local-player command surface) ---
 
     /**
@@ -392,9 +359,7 @@ class LocalPlayerAdapter(
      */
     fun handleLocalCommand(data: PlayerData, action: PlayerAction) {
         val resolved = playerRequestFactory.resolve(data, resolveLocalToggle(data, action))
-        if (onTransport(data.queueOrPlayerId, resolved)) return
-        // A pause by the user during the switch means: stay quiet.
-        if (resolved == PlayerAction.Pause || resolved == PlayerAction.Stop) interrupted = null
+        if (onTransport(data, resolved)) return
         if (resolved.movesPlayback) {
             sendOrDrop(data, resolved)
             return
@@ -445,11 +410,6 @@ class LocalPlayerAdapter(
      */
     suspend fun prepareQueue(queueOrPlayerId: String) {
         if (!ownsQueue(queueOrPlayerId)) return
-        // The server stops this while it opens the new item: remember it, in case that fails.
-        localPlayerData.value?.takeIf { it.player.isPlaying }
-            ?.let { (it.queueInfo?.currentItem?.track as? AppMediaItem)?.uri }
-            ?.let { interrupted = it }
-        commands.supersede()
         hold(false)
         if (player.state.value is PlayerState.Connected) return
         apiClient.requestCommandRecovery()
@@ -459,16 +419,20 @@ class LocalPlayerAdapter(
     }
 
     /** Sees every command first; true means it has dealt with it. Set with the play dispatcher. */
-    var onTransport: (queueOrPlayerId: String, action: PlayerAction) -> Boolean = { _, _ -> false }
-
-    fun hasNothingToResume(queueOrPlayerId: String): Boolean = interrupted == null && ownsQueue(queueOrPlayerId)
+    var onTransport: (data: PlayerData, action: PlayerAction) -> Boolean = { _, _ -> false }
 
     /**
-     * A play request failed for good: the address of what it interrupted, once. It has to be
-     * played by name: the server's queue already holds the item that failed.
+     * A plain Play of [queueOrPlayerId] is about to leave: the commands queued while offline go
+     * first, and a held output is paused first, as the server may still play the timeline that
+     * the hold discarded, and a plain play does nothing there.
      */
-    fun takeInterrupted(queueOrPlayerId: String): String? =
-        interrupted?.takeIf { ownsQueue(queueOrPlayerId) }?.also { interrupted = null }
+    suspend fun prepareResume(queueOrPlayerId: String) {
+        if (!ownsQueue(queueOrPlayerId)) return
+        withTimeoutOrNull(LocalCommandQueue.SEND_OR_DROP_WAIT_MS) { commands.awaitQueued() }
+        if (!outputHeld) return
+        val data = localPlayerData.value ?: return
+        playerRequestFactory.buildRequest(data, PlayerAction.Pause)?.let { apiClient.sendRequest(it) }
+    }
 
     /** A paused item started all the same: pause once more. */
     fun pauseAgain(queueOrPlayerId: String) {
