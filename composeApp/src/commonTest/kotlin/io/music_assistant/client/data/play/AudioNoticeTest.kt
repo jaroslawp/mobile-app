@@ -100,6 +100,19 @@ class AudioNoticeTest {
     }
 
     @Test
+    fun aStopByTheOutageShowsAtOnce() = runTest {
+        val input = MutableStateFlow(AudioNoticeInput(null, pending = false))
+        val shown = mutableListOf<AudioNotice?>()
+        backgroundScope.launch { input.settled().collect { shown += it } }
+        runCurrent()
+
+        input.value = AudioNoticeInput(AudioNotice.CONNECTION_LOST, pending = false)
+        runCurrent()
+
+        assertEquals(listOf(null, AudioNotice.CONNECTION_LOST), shown)
+    }
+
+    @Test
     fun aNoticeFollowsAPlayRequestAndAnotherNoticeAtOnce() = runTest {
         val input = MutableStateFlow(AudioNoticeInput(null, pending = true))
         val shown = mutableListOf<AudioNotice?>()
