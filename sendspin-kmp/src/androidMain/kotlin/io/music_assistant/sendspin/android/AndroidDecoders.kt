@@ -61,6 +61,9 @@ internal class FlacDecoder : AudioDecoder {
     private var codec: MediaCodec? = null
     private val bufferInfo = MediaCodec.BufferInfo()
 
+    /** Configures a new codec for the current stream; an error leaves the old one unusable. */
+    private var reopen: (() -> Unit)? = null
+
     override var outputBitDepth: Int = 16
         private set
     override val outputCodec: AudioCodec = AudioCodec.PCM
@@ -70,6 +73,7 @@ internal class FlacDecoder : AudioDecoder {
 
     override fun configure(format: AudioFormatSpec, codecHeader: ByteArray?) {
         release()
+        reopen = { configure(format, codecHeader) }
         require(format.channels in 1..8) { "FLAC supports 1-8 channels, got ${format.channels}" }
         outputBitDepth = format.bitDepth
         floatOutput = false
@@ -127,7 +131,10 @@ internal class FlacDecoder : AudioDecoder {
             drain(current, out, awaitOutput = submitted)
             out.toByteArray()
         } catch (e: IllegalStateException) {
-            logger.e(e) { "MediaCodec error during decode" }
+            logger.e(e) { "MediaCodec error during decode; opening a new codec" }
+            // The frame is lost. Without a new codec every later one would be too, and a jump in
+            // the stream (a track change right after a reconnect) is enough for such an error.
+            rebuild()
             ByteArray(0)
         }
     }
@@ -185,20 +192,23 @@ internal class FlacDecoder : AudioDecoder {
         try {
             current.flush()
         } catch (e: IllegalStateException) {
-            logger.w(e) { "FLAC flush failed; restarting the codec" }
-            runCatching {
-                current.stop()
-                current.start()
-            }.onFailure { release() }
+            logger.w(e) { "FLAC flush failed; opening a new codec" }
+            rebuild()
+        }
+    }
+
+    private fun rebuild() {
+        runCatching { reopen?.invoke() }.onFailure {
+            logger.e(it) { "No new FLAC codec" }
+            release()
         }
     }
 
     override fun release() {
         codec?.let {
-            runCatching {
-                it.stop()
-                it.release()
-            }
+            // A codec in the error state refuses stop(), but still has to be released.
+            runCatching { it.stop() }
+            runCatching { it.release() }
         }
         codec = null
     }
