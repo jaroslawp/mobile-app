@@ -218,6 +218,22 @@ class LocalPlayerAdapterTest {
     }
 
     @Test
+    fun aNextPressedOfflineSurvivesTheAudioRunningOut() = runBlocking<Unit> {
+        playing()
+        client.isReadyForCommands.value = false
+
+        adapter.handleLocalCommand(requireNotNull(adapter.localPlayerData.value), PlayerAction.Next)
+        await { client.recoveries.value.takeIf { it > 0 } }
+        player.emit(PlayerEvent.PlaybackStopped(StopCause.Starved))
+        await { adapter.interrupted.value.takeIf { it } }
+        delay(SETTLE_MS)
+
+        client.isReadyForCommands.value = true
+        assertEquals(PAUSE, client.nextSent().command)
+        assertEquals(NEXT, client.nextSent().command)
+    }
+
+    @Test
     fun aStopHoldsAtOnceAndTheServerIdleReleasesIt() = runBlocking<Unit> {
         val local = playing()
 

@@ -164,7 +164,7 @@
   <string name="banner_no_network">No network available</string>
   <string name="play_status_connecting">Connecting…</string>
   <string name="play_status_failed">Could not play</string>
-  <string name="play_status_waiting">Waiting for connection…</string>
+  <string name="play_status_waiting">No connection…</string>
   <string name="play_status_buffering">Buffering…</string>
   <string name="play_status_connection_lost">Reconnecting…</string>
   <string name="play_status_resuming">Resuming…</string>
