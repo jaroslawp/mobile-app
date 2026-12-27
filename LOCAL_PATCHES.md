@@ -44,6 +44,8 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
 - App started without a network: says so, and the open lists load by themselves later.
 - A station that sends no sound, while another one plays: "Connecting…", "Retrying…" (three tries), "Could not
   play" for 8 s, then the old title. The old station plays on.
+- An item without a picture, played after one with a picture: the old cover goes. The case of a slow picture is
+  covered by a unit test only.
 - Not seen on a device: the move to the network Android has switched to (unit tests only; not done on iOS).
 - Known gap: a Next pressed in the first seconds of an outage, before the loss is noticed, is lost.
 - With the map on the full screen, Android Auto's bar shows the text for some seconds only, then the buttons.
