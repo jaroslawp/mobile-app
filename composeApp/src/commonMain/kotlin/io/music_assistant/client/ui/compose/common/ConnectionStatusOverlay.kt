@@ -30,7 +30,6 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.data.MainDataSource
-import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.ui.Timings
 import io.music_assistant.client.ui.compose.common.BannerState.NoNetwork
 import io.music_assistant.client.ui.compose.common.BannerState.Reconnecting
@@ -79,7 +78,7 @@ fun ConnectionStatusOverlay(
         exit = shrinkVertically(),
     ) {
         StatusBanner(
-            text = stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS),
+            text = stringResource(Res.string.play_status_retrying),
             onCancel = null,
             modifier = modifier,
         )

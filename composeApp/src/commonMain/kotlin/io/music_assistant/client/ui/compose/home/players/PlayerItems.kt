@@ -82,7 +82,6 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.progressChapters
 import io.music_assistant.client.data.model.client.qualityTier
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
-import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.label
 import io.music_assistant.client.imageloader.rememberArtworkRequest
 import io.music_assistant.client.settings.TimelineEndLabel
@@ -985,7 +984,7 @@ private fun PlayerData.connectingLabel(): String {
     } else if (isWaitingForConnection) {
         stringResource(Res.string.play_status_waiting)
     } else if (playAttempt > 1) {
-        stringResource(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+        stringResource(Res.string.play_status_retrying)
     } else {
         stringResource(Res.string.play_status_connecting)
     }

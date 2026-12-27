@@ -56,14 +56,10 @@ class MediaSessionStrings internal constructor(
     val connectionLost: String,
     val resuming: String,
     val fromBuffer: String,
-    private val retryingTemplate: String,
+    val retrying: String,
     val episodeNumbers: EpisodeNumberFormat,
     private val artistOnPlayerTemplate: String,
 ) {
-    /** Localized "Retrying 2/3…" for the title line while a play is asked again. */
-    fun retrying(attempt: Int, max: Int): String =
-        retryingTemplate.replace("%1\$d", attempt.toString()).replace("%2\$d", max.toString())
-
     /** Localized "<artist> (on <player>)" for the multi-player artist suffix. */
     fun artistWithPlayer(artist: String, player: String): String =
         artistOnPlayerTemplate.replace("%1\$s", artist).replace("%2\$s", player)
@@ -91,7 +87,7 @@ class MediaSessionStrings internal constructor(
             connectionLost = getString(Res.string.play_status_connection_lost),
             resuming = getString(Res.string.play_status_resuming),
             fromBuffer = getString(Res.string.play_status_from_buffer),
-            retryingTemplate = getString(Res.string.play_status_retrying),
+            retrying = getString(Res.string.play_status_retrying),
             episodeNumbers = EpisodeNumberFormat.load(),
             artistOnPlayerTemplate = getString(Res.string.media_artist_on_player),
         )

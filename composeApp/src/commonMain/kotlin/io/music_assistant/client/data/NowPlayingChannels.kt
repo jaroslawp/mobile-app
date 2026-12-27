@@ -12,7 +12,6 @@ import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.navigationChapters
-import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.label
 import io.music_assistant.client.utils.monotonicMs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -185,7 +184,7 @@ internal suspend fun PlayerData.soundStatus(): String? = when {
     isPlayFailed -> getString(Res.string.play_status_failed)
     isWaitingForConnection -> getString(Res.string.play_status_waiting)
     isConnectingToPlay && playAttempt > 1 ->
-        getString(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+        getString(Res.string.play_status_retrying)
     isConnectingToPlay -> getString(Res.string.play_status_connecting)
     else -> shownNotice?.let { getString(it.label) }
 }
