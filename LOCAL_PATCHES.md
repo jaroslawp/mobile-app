@@ -40,6 +40,8 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
 
 - Radio, 3.5 min without a network: "Reconnecting…" throughout, playing again by itself 20 s after the network
   returned. 60 s: 12 s. Not tried: the full 30 min limit for resuming.
+- The same with the final build and a slow Wi-Fi: open list loaded after 10-15 s, sound after 19 s. The build before
+  needed over a minute: the audio link sat out its own retry pause; it now tries when the server is reachable.
 - Play pressed without a network: starts by itself 10 s after the network returned.
 - App started without a network: says so, and the open lists load by themselves later.
 - A station that sends no sound, while another one plays: "Connecting…", "Retrying…" (three tries), "Could not
