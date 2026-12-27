@@ -31,8 +31,11 @@ class StationSwitcher(
     private var stations: List<AppMediaItem> = emptyList()
     private var asked: TimeMark? = null
 
-    /** The last switch of a queue: while [from] still plays, the next press goes on from [to]. */
-    private data class Switch(val queueId: String, val from: String, val to: AppMediaItem, val at: TimeMark)
+    /**
+     * The last switch of a queue. Until [to] plays, the next press goes on from it: the server may still
+     * show the first station, or for a moment one of those passed on the way (all in [passed]).
+     */
+    private data class Switch(val queueId: String, val passed: Set<String>, val to: AppMediaItem, val at: TimeMark)
 
     private var last: Switch? = null
 
@@ -55,7 +58,7 @@ class StationSwitcher(
                 refresh()
                 val from = current.uri ?: current.displayName
                 val pending = last?.takeIf {
-                    it.queueId == queueId && it.from == from && it.at.elapsedNow() < SWITCH_TIME
+                    it.queueId == queueId && from in it.passed && it.at.elapsedNow() < SWITCH_TIME
                 }
                 val name = pending?.to?.displayName ?: current.displayName
                 val uri = pending?.to?.uri ?: current.uri
@@ -65,7 +68,8 @@ class StationSwitcher(
                     if (stations.isEmpty()) otherwise()
                 } else {
                     log.i { "Station $name -> ${station.displayName}" }
-                    last = Switch(queueId, from, station, timeSource.markNow())
+                    val passed = pending?.let { it.passed + listOfNotNull(it.to.uri) }.orEmpty() + from
+                    last = Switch(queueId, passed, station, timeSource.markNow())
                     play(PlayRequest(queueId, listOf(media), QueueOption.PLAY))
                 }
             }

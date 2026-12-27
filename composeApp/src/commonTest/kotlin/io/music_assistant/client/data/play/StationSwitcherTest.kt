@@ -74,6 +74,16 @@ class StationSwitcherTest {
     }
 
     @Test
+    fun `a station passed on the way that shows up late does not count`() = runTest {
+        val switcher = switcher()
+        press(switcher, playing(nostalgie))
+        press(switcher, playing(nostalgie))
+        press(switcher, playing(lac))
+        press(switcher, playing(nostalgie), forward = false)
+        assertEquals(listOf("Radio Lac", "Radio Zet", "NOSTALGIE", "Radio Zet"), played)
+    }
+
+    @Test
     fun `a station that is no favorite is left for the first or the last one`() = runTest {
         press(switcher(), playing(station("Other")))
         press(switcher(), playing(station("Other")), forward = false)
