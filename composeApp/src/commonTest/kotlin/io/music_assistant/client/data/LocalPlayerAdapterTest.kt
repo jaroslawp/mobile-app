@@ -320,6 +320,22 @@ class LocalPlayerAdapterTest {
     }
 
     @Test
+    fun aPlayTheServerHasTakenCountsAsStartingUntilTheSound() = runBlocking<Unit> {
+        val local = playing()
+        adapter.onServerPlayerUpdate(local.copy(isPlaying = false))
+        await { adapter.localPlayerData.value?.takeUnless { it.player.isPlaying } }
+
+        adapter.awaitSound("someone-elses-queue")
+        assertEquals(false, adapter.localPlayerData.value?.pendingPlay)
+
+        adapter.awaitSound(local.id)
+        assertEquals(true, adapter.localPlayerData.value?.pendingPlay)
+
+        adapter.onServerPlayerUpdate(local.copy(isPlaying = true))
+        assertEquals(false, adapter.localPlayerData.value?.pendingPlay)
+    }
+
+    @Test
     fun theLocalPlayerOwnsItsIdItsQueueAndTheQueueItIsSyncedTo() = runBlocking<Unit> {
         val local = playing()
         adapter.onServerPlayerUpdate(local.copy(queueId = "leader-queue"))
