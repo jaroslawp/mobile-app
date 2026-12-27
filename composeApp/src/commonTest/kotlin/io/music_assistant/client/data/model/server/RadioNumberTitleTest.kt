@@ -44,6 +44,15 @@ class RadioNumberTitleTest {
     }
 
     @Test
+    fun `two different numbers give way too`() {
+        val media = media("radio", "20140", artist = "22195")
+
+        assertEquals("NOSTALGIE", media.title)
+        assertNull(media.artist)
+        assertNull(media.imageUrl)
+    }
+
+    @Test
     fun `real songs and tracks named by a number stay`() {
         val song = media("radio", "1984", artist = "David Bowie")
         assertEquals("1984", song.title)

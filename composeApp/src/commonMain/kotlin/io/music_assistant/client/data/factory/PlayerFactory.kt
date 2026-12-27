@@ -97,11 +97,12 @@ class PlayerFactory(
 
     /**
      * Some stations send an internal number ("9999999") where the song's title belongs. The server
-     * then names no artist, or repeats the number as the artist.
+     * then names no artist, or gives a number for the artist too.
      */
     private fun ServerPlayerMedia.hasNumberForTitle(): Boolean {
-        val number = title?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return false
-        return artist.isNullOrBlank() || artist?.trim() == number
+        val number = title?.trim().orEmpty()
+        if (number.isEmpty() || !number.all(Char::isDigit)) return false
+        return artist.orEmpty().trim().all(Char::isDigit)
     }
 
     private fun ServerPlayerMedia.timing(): SongTiming? {
