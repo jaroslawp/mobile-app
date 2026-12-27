@@ -7,4 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 
 expect class NetworkMonitor(platformContext: PlatformContext) {
     val isAvailable: StateFlow<Boolean>
+
+    /** The network that the system uses at the moment, or null when there is none or it is not known. */
+    val defaultNetwork: StateFlow<Long?>
 }

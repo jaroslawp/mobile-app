@@ -15,9 +15,11 @@ import io.music_assistant.client.utils.AndroidHttpClientFactory
 import io.music_assistant.client.utils.BackgroundUsageGuard
 import io.music_assistant.client.utils.FileSharer
 import io.music_assistant.client.utils.HttpClientFactory
+import io.music_assistant.client.utils.NetworkMonitor
 import io.music_assistant.client.utils.sendspinClock
 import io.music_assistant.client.watchlink.WatchLink
 import io.music_assistant.client.watchlink.WearDataLayerLink
+import io.music_assistant.client.webrtc.DefaultNetworkFirst
 import io.music_assistant.sendspin.android.AndroidDecoderFactory
 import io.music_assistant.sendspin.android.AndroidEncoderFactory
 import io.music_assistant.sendspin.android.AudioManagerVolumeControl
@@ -48,6 +50,9 @@ fun androidModule() = module {
     // Ktor WebRTC engine — Phase A spike for migration off webrtc-kmp.
     // See plans/let-s-investigate-possible-migration-sequential-pike.md.
     single<WebRtcClient> {
+        // Before the engine: it starts the network detection of WebRTC.
+        org.webrtc.NetworkMonitor.getInstance()
+            .setNetworkChangeDetectorFactory(DefaultNetworkFirst(get<NetworkMonitor>().defaultNetwork))
         WebRtcClient(AndroidWebRtc) {
             context = androidContext()
         }
