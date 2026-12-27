@@ -91,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.window.core.layout.WindowSizeClass
 import io.music_assistant.client.data.announcement.AnnouncementRepository
-import io.music_assistant.client.data.hasFavoritableStreamTrack
 import io.music_assistant.client.data.model.client.AppMediaItemFixtures
 import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.PlayerDataFixtures
@@ -250,8 +249,6 @@ fun PlayersPager(
         // Server-synced audiobook_chapter_progress preference; gates the
         // chapter-relative timeline in FullPlayerItem.
         val chapterProgressEnabled by homeScreenViewModel.chapterProgressEnabled
-            .collectAsStateWithLifecycle()
-        val streamFavoriteSupported by actionsViewModel.streamFavoriteSupported
             .collectAsStateWithLifecycle()
         // Sleep timers are a server-side feature from schema 35 on; below that the
         // menu entry and the badge stay hidden entirely.
@@ -638,8 +635,7 @@ fun PlayersPager(
                                 onFavoriteStreamClick = {
                                     actionsViewModel.onFavoriteStreamClick(it)
                                 },
-                                canFavoriteStream = grantedScopes.canEditLibrary &&
-                                    streamFavoriteSupported && player.hasFavoritableStreamTrack(),
+                                canFavoriteStream = false,
                                 onClose = onClose,
                                 queueAction = { homeScreenViewModel.queueAction(it) },
                                 onQueueViewport = homeScreenViewModel::onQueueViewport,

@@ -79,7 +79,7 @@ class StationSwitcherTest {
         press(switcher, playing(nostalgie))
         press(switcher, playing(lac))
         press(switcher, playing(nostalgie), forward = false)
-        assertEquals(listOf("Radio Lac", "Radio Zet", "NOSTALGIE", "Radio Zet"), played)
+        assertEquals(listOf<String?>("Radio Lac", "Radio Zet", "NOSTALGIE", "Radio Zet"), played)
     }
 
     @Test

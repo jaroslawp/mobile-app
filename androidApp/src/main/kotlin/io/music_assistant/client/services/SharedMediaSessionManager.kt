@@ -509,7 +509,6 @@ class SharedMediaSessionManager(
                     effectiveElapsedSec = elapsedSec,
                     currentChapter = chapter,
                     canEditLibrary = canEditLibrary,
-                    isFavoritableStream = dataSource.canFavoriteCurrentlyPlaying(player),
                 )
             }
             .distinctUntilChanged { old, new -> MediaNotificationData.areTooSimilarToUpdate(old, new) }
