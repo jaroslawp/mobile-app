@@ -1,7 +1,7 @@
 package io.music_assistant.client.data
 
-import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.ImageType
+import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.items.image
 
 /**

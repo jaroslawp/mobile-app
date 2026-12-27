@@ -17,7 +17,9 @@ import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.MediaSessionCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.core.graphics.drawable.toBitmap
 import androidx.media.utils.MediaConstants
 import co.touchlab.kermit.Logger
 import coil3.ImageLoader
@@ -113,6 +115,12 @@ internal fun sessionTransportActions(data: MediaNotificationData): Long {
 // Give Sendspin time to start without briefly blocking and rebuilding the car session.
 internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
 
+/** A stream without an end: the car leaves out the progress bar instead of showing "0:00". */
+private const val NO_LENGTH = -1L
+
+/** Size of the picture that stands in for a missing cover. */
+private const val NO_COVER_PX = 320
+
 /** How long a server error stays on the media session. */
 internal const val TRANSIENT_ERROR_MS = 8_000L
 
@@ -178,6 +186,11 @@ class SharedMediaSessionManager(
     // window before load completes, which the collector ordering rules out.
     @Volatile
     private var strings: MediaSessionStrings? = null
+
+    /** The full-size player of Android Auto leaves the cover empty without a picture. */
+    private val noCover: Bitmap? by lazy {
+        ContextCompat.getDrawable(applicationContext, R.drawable.cover_note)?.toBitmap(NO_COVER_PX, NO_COVER_PX)
+    }
 
     private val imageLoader: ImageLoader by lazy { SingletonImageLoader.get(applicationContext) }
     private val defaultIconUri: Uri by lazy {
@@ -786,6 +799,7 @@ class SharedMediaSessionManager(
                 unknownTrack = strings?.unknownTrack ?: "",
                 artist = artistMetadata(data, multiPlayer),
                 status = statusText(data),
+                noCover = noCover,
             ),
         )
     }
@@ -1003,6 +1017,7 @@ internal fun buildMediaSessionMetadata(
     unknownTrack: String,
     artist: String,
     status: String? = null,
+    noCover: Bitmap? = null,
 ): MediaMetadataCompat {
     val station = data.stationName?.takeIf { it.isNotBlank() }
     // Preserve the existing non-radio title value exactly. For radio, use the station when
@@ -1027,7 +1042,11 @@ internal fun buildMediaSessionMetadata(
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, status)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, starting)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, starting)
-            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap.takeIf { data.playTarget == null })
+            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap?.takeIf { data.playTarget == null } ?: noCover)
+            .putLong(
+                MediaMetadataCompat.METADATA_KEY_DURATION,
+                data.duration.takeIf { data.playTarget == null } ?: NO_LENGTH,
+            )
             .build()
     }
     return MediaMetadataCompat.Builder()
@@ -1045,12 +1064,8 @@ internal fun buildMediaSessionMetadata(
                 }
             }
         }
-        .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap)
-        .also { builder ->
-            data.duration?.let {
-                builder.putLong(MediaMetadataCompat.METADATA_KEY_DURATION, it)
-            }
-        }
+        .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap ?: noCover)
+        .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, data.duration ?: NO_LENGTH)
         .build()
 }
 

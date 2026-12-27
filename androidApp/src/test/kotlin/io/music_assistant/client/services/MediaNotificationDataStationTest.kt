@@ -1,5 +1,6 @@
 package io.music_assistant.client.services
 
+import android.graphics.Bitmap
 import android.support.v4.media.MediaMetadataCompat
 import android.support.v4.media.session.PlaybackStateCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -251,6 +252,35 @@ class MediaNotificationDataStationTest {
         assertNull(description.description)
         assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
         assertEquals("Unknown Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+        // A stream has no end, and the car shows "0:00" for a missing length.
+        assertEquals(-1L, metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION))
+    }
+
+    @Test
+    fun `a note stands in for a missing cover, and for the old one while another item starts`() {
+        val note = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
+        val cover = Bitmap.createBitmap(2, 2, Bitmap.Config.ARGB_8888)
+        val data = MediaNotificationData.from(
+            playerData(
+                station = radioStation("Example Radio"),
+                media = PlayerMedia(
+                    title = null, artist = null, album = null, imageUrl = null, duration = null,
+                    queueId = "queue", queueItemId = "radio-item", mediaType = MediaType.RADIO, uri = null,
+                ),
+            ),
+            multiplePlayers = false,
+            canEditLibrary = false,
+            effectiveElapsedSec = null,
+        )
+
+        fun width(data: MediaNotificationData, bitmap: Bitmap?, status: String?) =
+            buildMediaSessionMetadata(data, bitmap, "Unknown", "", status, noCover = note)
+                .getBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART).width
+
+        assertEquals(note.width, width(data, bitmap = null, status = null))
+        assertEquals(cover.width, width(data, cover, status = null))
+        assertEquals(cover.width, width(data, cover, status = "Buffering…"))
+        assertEquals(note.width, width(data.copy(playTarget = "Other Radio"), cover, status = "Connecting…"))
     }
 
     @Test

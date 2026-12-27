@@ -1,0 +1,17 @@
+<!-- Stands in for a missing cover: a note on grey, as Android Auto draws it on its small card. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="320dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:fillColor="#FF808380"
+        android:pathData="M0,0h72v72h-72z" />
+    <group
+        android:translateX="24"
+        android:translateY="24">
+        <path
+            android:fillColor="#FF3A3D3A"
+            android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55 -2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4V7h4V3h-6z" />
+    </group>
+</vector>
