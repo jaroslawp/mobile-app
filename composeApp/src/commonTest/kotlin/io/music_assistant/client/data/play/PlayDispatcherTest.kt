@@ -106,7 +106,7 @@ class PlayDispatcherTest {
     }
 
     @Test
-    fun `a quick refusal is asked again once`() = runTest {
+    fun `a quick refusal is asked again`() = runTest {
         val client = GatedClient()
         val dispatcher = PlayDispatcher(client, backgroundScope, resolveName = { "Station" })
 
@@ -118,9 +118,28 @@ class PlayDispatcherTest {
             advanceTimeBy(PlayDispatcher.REFUSAL_RETRY_PAUSE_MS + 1)
         }
 
-        assertEquals(listOf("a", "a"), client.sentMedia)
+        assertEquals(List(PlayDispatcher.MAX_ATTEMPTS) { "a" }, client.sentMedia)
         assertEquals(emptySet(), dispatcher.busyQueueIds.value)
         assertEquals(true, dispatcher.targets.value[QUEUE]?.failed)
+    }
+
+    @Test
+    fun `a failure is told for a moment while the previous item plays on`() = runTest {
+        val client = GatedClient()
+        val dispatcher = PlayDispatcher(client, backgroundScope, timeSource = testScheduler.timeSource)
+
+        // An item without a name says that it is being started as well.
+        dispatcher.play(play("a"))
+        assertEquals("", dispatcher.targets.value[QUEUE]?.name)
+        runCurrent()
+        advanceTimeBy(PlayDispatcher.QUICK_REFUSAL_MS + 1)
+        client.answer(refusal())
+        runCurrent()
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.isShown(playing = true))
+
+        advanceTimeBy(PlayDispatcher.FAILURE_NOTICE_MS + 1)
+        assertEquals(false, dispatcher.targets.value[QUEUE]?.isShown(playing = true))
+        assertEquals(true, dispatcher.targets.value[QUEUE]?.isShown(playing = false))
     }
 
     @Test

@@ -196,11 +196,9 @@ class PlayDispatcher(
             targets.update { it + (queueId to PlayTarget(name)) }
             return
         }
-        if (request.name != null) {
-            targets.update { it + (queueId to PlayTarget(request.name)) }
-            return
-        }
-        targets.update { it - queueId }
+        // Without a name the player still says that something is being started.
+        targets.update { it + (queueId to PlayTarget(request.name.orEmpty())) }
+        if (request.name != null) return
         val uri = request.startItem?.takeIf { "://" in it } ?: request.media.firstOrNull() ?: return
         scope.launch {
             val name = resolveName(uri) ?: return@launch
@@ -320,7 +318,14 @@ class PlayDispatcher(
         log.w { "$queueId: giving up" }
         failed.update { it + (queueId to request) }
         targets.update {
-            it + (queueId to (it[queueId] ?: PlayTarget("")).copy(failed = true, waiting = false))
+            it + (queueId to (it[queueId] ?: PlayTarget("")).copy(failed = true, waiting = false, justFailed = true))
+        }
+        scope.launch {
+            delay(FAILURE_NOTICE_MS)
+            if (failed.value[queueId] !== request) return@launch
+            targets.update { current ->
+                current[queueId]?.let { current + (queueId to it.copy(justFailed = false)) } ?: current
+            }
         }
         targets.value[queueId]?.let { remember(queueId, it.name) }
     }
@@ -392,7 +397,10 @@ class PlayDispatcher(
 
         /** A plain Play is worth waiting for: a drive through a gap in coverage takes a while. */
         const val READY_WAIT_MS = OUTAGE_PATIENCE_MS
-        const val MAX_ATTEMPTS = 2
+        const val MAX_ATTEMPTS = 3
+
+        /** How long "could not play" covers the title of an item that still plays. */
+        const val FAILURE_NOTICE_MS = 8_000L
         const val QUICK_REFUSAL_MS = 15_000L
 
         /** On the move the connection comes and goes many times before it holds. */
