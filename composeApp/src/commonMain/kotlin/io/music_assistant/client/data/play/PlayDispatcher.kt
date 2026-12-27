@@ -51,7 +51,7 @@ class PlayDispatcher(
     private val resolveName: suspend (uri: String) -> String? = { null },
     private val isReady: StateFlow<Boolean> = MutableStateFlow(true),
     private val requestRecovery: () -> Unit = {},
-    private val startedAfterAll: suspend (queueId: String, uri: String?) -> Boolean = { _, _ -> false },
+    private val startedAfterAll: suspend (queueId: String, uri: String?, plain: Boolean) -> Boolean = { _, _, _ -> false },
     private val pauseAgain: (queueId: String) -> Unit = {},
     private val beforeResume: suspend (queueId: String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
@@ -240,6 +240,7 @@ class PlayDispatcher(
     private suspend fun send(queueId: String, request: PlayRequest) {
         val starts = request.startsPlayback
         val uri = request.startItem?.takeIf { "://" in it } ?: request.media.singleOrNull()
+        val plain = request.resumePlayerId != null
         var refusals = 0
         var outages = 0
         var unavailable = 0
@@ -255,7 +256,7 @@ class PlayDispatcher(
             when {
                 result == null -> {
                     log.w { "$queueId: no answer within ${ANSWER_TIMEOUT_MS / 1000} s" }
-                    if (starts && startedAfterAll(queueId, uri)) return pauseIfStopped(queueId)
+                    if (starts && startedAfterAll(queueId, uri, plain)) return pauseIfStopped(queueId)
                     return reportFailure(queueId, request)
                 }
 
@@ -266,7 +267,7 @@ class PlayDispatcher(
                     markWaiting(queueId, true)
                     delay(OUTAGE_RETRY_PAUSE_MS)
                     if (!awaitReady(queueId)) return reportFailure(queueId, request)
-                    val started = starts && left && startedAfterAll(queueId, uri)
+                    val started = starts && left && startedAfterAll(queueId, uri, plain)
                     markWaiting(queueId, false)
                     if (started) return pauseIfStopped(queueId)
                 }
