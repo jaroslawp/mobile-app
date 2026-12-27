@@ -109,9 +109,21 @@ class LocalPlayerAdapterTest {
     fun anAppForegroundAsksThePlayerForAConnectionCheck() = runBlocking<Unit> {
         withTimeoutOrNull(TIMEOUT_MS) { client.foreground.subscriptionCount.first { it > 0 } }
             ?: fail("the adapter does not collect the foreground events")
+        val before = await { player.connectionChecks.takeIf { it > 0 } }
         client.foreground.emit(Unit)
 
-        assertEquals(1, await { player.connectionChecks.takeIf { it > 0 } })
+        assertEquals(before + 1, await { player.connectionChecks.takeIf { it > before } })
+    }
+
+    @Test
+    fun aServerReachableAgainEndsTheWaitOfTheAudioLink() = runBlocking<Unit> {
+        val before = await { player.connectionChecks.takeIf { it > 0 } }
+        client.isReadyForCommands.value = false
+        delay(SETTLE_MS)
+        assertEquals(before, player.connectionChecks)
+
+        client.isReadyForCommands.value = true
+        assertEquals(before + 1, await { player.connectionChecks.takeIf { it > before } })
     }
 
     @Test
