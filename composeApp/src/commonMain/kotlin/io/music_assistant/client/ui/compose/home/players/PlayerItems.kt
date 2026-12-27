@@ -82,8 +82,8 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.progressChapters
 import io.music_assistant.client.data.model.client.qualityTier
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
-import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.PlayDispatcher
+import io.music_assistant.client.data.play.label
 import io.music_assistant.client.imageloader.rememberArtworkRequest
 import io.music_assistant.client.settings.TimelineEndLabel
 import io.music_assistant.client.ui.alphaOn
@@ -112,12 +112,8 @@ import musicassistantclient.composeapp.generated.resources.cd_lyrics
 import musicassistantclient.composeapp.generated.resources.cd_playing
 import musicassistantclient.composeapp.generated.resources.cd_transcript
 import musicassistantclient.composeapp.generated.resources.chapter_progress
-import musicassistantclient.composeapp.generated.resources.play_status_buffering
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
-import musicassistantclient.composeapp.generated.resources.play_status_connection_lost
 import musicassistantclient.composeapp.generated.resources.play_status_failed
-import musicassistantclient.composeapp.generated.resources.play_status_from_buffer
-import musicassistantclient.composeapp.generated.resources.play_status_resuming
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.play_status_waiting
 import musicassistantclient.composeapp.generated.resources.player_needs_setup
@@ -128,7 +124,6 @@ import musicassistantclient.composeapp.generated.resources.players_nothing
 import musicassistantclient.composeapp.generated.resources.queue_cannot_play
 import musicassistantclient.composeapp.generated.resources.timeline_show_duration
 import musicassistantclient.composeapp.generated.resources.timeline_show_time_left
-import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.vectorResource
 import kotlin.time.DurationUnit
@@ -1095,11 +1090,3 @@ private const val LIGHT_BACKGROUND_LUMINANCE = 0.5f
 @Composable
 private fun PlayerData.fromBufferLabel(): String? =
     shownNotice?.takeUnless { it.isSilent }?.let { stringResource(it.label) }
-
-private val AudioNotice.label: StringResource
-    get() = when (this) {
-        AudioNotice.BUFFERING -> Res.string.play_status_buffering
-        AudioNotice.CONNECTION_LOST -> Res.string.play_status_connection_lost
-        AudioNotice.RESUMING -> Res.string.play_status_resuming
-        AudioNotice.PLAYING_FROM_BUFFER -> Res.string.play_status_from_buffer
-    }

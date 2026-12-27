@@ -74,6 +74,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
@@ -389,6 +390,16 @@ class ItemDetailsViewModel(
         }
 
         loadItem()
+        // An error from an outage must not stay on the screen after it.
+        viewModelScope.launch {
+            mainDataSource.commandsReady.filter { it }.collect {
+                val current = _state.value
+                when {
+                    current.itemState is DataState.Error -> loadItem()
+                    current.tabs.any { it.subState(current) is DataState.Error } -> reload()
+                }
+            }
+        }
     }
 
     private suspend fun findSeries(title: String): MediaCollection? =
