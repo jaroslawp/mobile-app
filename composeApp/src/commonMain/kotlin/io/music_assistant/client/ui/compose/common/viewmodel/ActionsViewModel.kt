@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.library_error
 import musicassistantclient.composeapp.generated.resources.toast_added_to_playlist
 import musicassistantclient.composeapp.generated.resources.toast_error_add_playlist
 import musicassistantclient.composeapp.generated.resources.toast_error_create_playlist
@@ -104,7 +105,7 @@ class ActionsViewModel(
             ?.filterIsInstance<Playlist>()
             // Smart/dynamic playlists are rule-generated; tracks can't be added manually.
             ?.filter { it.isEditable && !it.isDynamic }
-            ?: emptyList()
+            ?: emptyList<Playlist>().also { _toasts.emit(getString(Res.string.library_error)) }
 
     override fun getPlaylistTargets(): List<PlaylistTarget> =
         PlaylistTarget.from(providerRepository.providers.value.dataOrNull.orEmpty())

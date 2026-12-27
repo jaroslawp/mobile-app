@@ -33,6 +33,9 @@ class BrowseViewModel(
 
     init {
         load()
+        viewModelScope.launch {
+            mainDataSource.commandsReady.collect { if (it && _state.value is DataState.Error) load() }
+        }
     }
 
     fun load() {

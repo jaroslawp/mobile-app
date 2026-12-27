@@ -31,9 +31,12 @@ class ErrorMessageBus {
     )
     val broadcast: SharedFlow<String> = _broadcast.asSharedFlow()
 
-    /** Non-suspending — safe to call from any context. */
-    fun emit(message: String) {
+    /**
+     * Non-suspending — safe to call from any context. [onlyInApp] is for a message about something
+     * done on the phone's screen: in the car it would cover the music that plays.
+     */
+    fun emit(message: String, onlyInApp: Boolean = false) {
         channel.trySend(message)
-        _broadcast.tryEmit(message)
+        if (!onlyInApp) _broadcast.tryEmit(message)
     }
 }

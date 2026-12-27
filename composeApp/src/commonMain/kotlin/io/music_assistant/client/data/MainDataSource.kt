@@ -328,6 +328,8 @@ class MainDataSource(
             .map { playMediaSupport((it as? HasConnectionData)?.serverInfo?.schemaVersion) }
             .stateIn(this, SharingStarted.Eagerly, PlayMediaSupport.NONE)
 
+    override val commandsReady: StateFlow<Boolean> get() = apiClient.isReadyForCommands
+
     /** The play actions of the server, read once per connection. */
     private val _playActions = MutableStateFlow(PlayActions())
 
@@ -421,6 +423,7 @@ class MainDataSource(
                     playerData = it.value,
                     currentChapter = it.chapter,
                     chapterNavigationEnabled = userPreferences.isChapterProgressEnabled,
+                    status = it.value?.soundStatus(),
                 )
             }
             .distinctUntilChanged()
@@ -1493,11 +1496,15 @@ class MainDataSource(
     override suspend fun sendRemotePlayerAction(data: PlayerData, action: PlayerAction): Boolean =
         sendResolved(data, playerRequestFactory.resolve(data, action))
 
-    /** Only for the transport buttons: a volume slider sends many commands, and each would speak up. */
+    /** Not for the volume, whose slider sends many commands, and not for what [LostCommandReporter] tells. */
     private fun onRemoteCommandLost(action: PlayerAction) {
-        val transport = action.movesPlayback || action == PlayerAction.Pause ||
-            action == PlayerAction.Stop || action == PlayerAction.TogglePlayPause
-        if (transport) localPlayerController.reportNotSent()
+        when (action) {
+            PlayerAction.VolumeUp, PlayerAction.VolumeDown, is PlayerAction.VolumeSet, is PlayerAction.ToggleMute,
+            PlayerAction.GroupVolumeUp, PlayerAction.GroupVolumeDown, is PlayerAction.GroupVolumeSet,
+            is PlayerAction.GroupToggleMute, is PlayerAction.GroupManage, PlayerAction.LeaveGroup,
+            -> Unit
+            else -> localPlayerController.reportNotSent()
+        }
     }
 
     /** True if the server took the request: it answered, and not with an error. */

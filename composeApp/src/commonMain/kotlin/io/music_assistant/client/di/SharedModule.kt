@@ -14,6 +14,7 @@ import io.music_assistant.client.data.ItemDetailsMainDataSource
 import io.music_assistant.client.data.LocalPlayerAdapter
 import io.music_assistant.client.data.LocalPlayerEndpoints
 import io.music_assistant.client.data.LocalPlayerFactory
+import io.music_assistant.client.data.LostCommandReporter
 import io.music_assistant.client.data.MainDataSource
 import io.music_assistant.client.data.PlayerPositionTracker
 import io.music_assistant.client.data.PlayerRequestFactory
@@ -123,7 +124,7 @@ const val SECRETS = "secrets"
 
 fun sharedModule(
     serviceClientConstructor: Scope.(SettingsRepository, ErrorMessageBus) -> ServiceClient = { settings, errorBus ->
-        KtorServiceClient(
+        val client = KtorServiceClient(
             settings = settings,
             errorBus = errorBus,
             httpClientFactory = get(),
@@ -131,6 +132,7 @@ fun sharedModule(
             networkAvailable = get<NetworkMonitor>().isAvailable,
             webRtcClient = get(),
         )
+        LostCommandReporter(client, errorBus)
     },
 ) =
     module {

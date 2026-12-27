@@ -9,6 +9,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.transformLatest
+import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.play_status_buffering
+import musicassistantclient.composeapp.generated.resources.play_status_connection_lost
+import musicassistantclient.composeapp.generated.resources.play_status_from_buffer
+import musicassistantclient.composeapp.generated.resources.play_status_resuming
+import org.jetbrains.compose.resources.StringResource
 
 /**
  * What the sound of the local player does when it is not what "playing" or "paused" says.
@@ -32,6 +38,14 @@ enum class AudioNotice {
     /** True when nothing sounds although something should. */
     val isSilent: Boolean get() = this != PLAYING_FROM_BUFFER
 }
+
+internal val AudioNotice.label: StringResource
+    get() = when (this) {
+        AudioNotice.BUFFERING -> Res.string.play_status_buffering
+        AudioNotice.CONNECTION_LOST -> Res.string.play_status_connection_lost
+        AudioNotice.RESUMING -> Res.string.play_status_resuming
+        AudioNotice.PLAYING_FROM_BUFFER -> Res.string.play_status_from_buffer
+    }
 
 /**
  * The notice for this moment, or null when "playing" and "paused" tell the truth.

@@ -28,4 +28,5 @@ class FakeItemDetailsMainDataSource(
 
     override val grantedScopes: StateFlow<GrantedScopes> =
         MutableStateFlow(GrantedScopes.NONE)
+    override val commandsReady = MutableStateFlow(true)
 }

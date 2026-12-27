@@ -15,6 +15,9 @@ interface ItemDetailsMainDataSource {
     val selectedPlayer: PlayerData?
     val playMediaSupport: StateFlow<PlayMediaSupport>
 
+    /** True while the server takes commands; false during an outage. */
+    val commandsReady: StateFlow<Boolean>
+
     /** The selected player changes, not only at the moment it is read. */
     val selectedPlayerFlow: Flow<PlayerData?>
 

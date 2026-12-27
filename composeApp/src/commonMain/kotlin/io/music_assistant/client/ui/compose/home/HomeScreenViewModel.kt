@@ -322,6 +322,8 @@ class HomeScreenViewModel(
                             is DataConnectionState.Authenticated -> {
                                 if (_state.value.recommendations !is DataState.Data) {
                                     loadData()
+                                } else if (rowsFailed) {
+                                    refreshRecommendations()
                                 }
                                 // Only show loading if we don't have cached data (e.g. fresh connect).
                                 // During reconnection the existing player list stays visible.
@@ -423,6 +425,7 @@ class HomeScreenViewModel(
 
     fun loadData() {
         loadDataJob?.cancel()
+        rowsFailed = false
 
         _state.update {
             it.copy(
@@ -454,7 +457,7 @@ class HomeScreenViewModel(
                 launch {
                     setRowItems(
                         folder,
-                        mediaItemRepository.fetchRecommendationRowItems(folder).orEmpty(),
+                        itemsOf(folder).orEmpty(),
                     )
                 }
             }
@@ -468,7 +471,9 @@ class HomeScreenViewModel(
     private fun refreshRecommendations() {
         if (loadDataJob?.isActive == true) return
         loadDataJob = viewModelScope.launch {
+            rowsFailed = false
             val folders = mediaItemRepository.fetchRecommendationRows().getOrElse { error ->
+                rowsFailed = true
                 if (error is CancellationException) throw error
                 Logger.w("Error refreshing recommendations: $error")
                 return@launch
@@ -476,7 +481,7 @@ class HomeScreenViewModel(
             val rows = coroutineScope {
                 folders.map { folder ->
                     async {
-                        val items = mediaItemRepository.fetchRecommendationRowItems(folder)
+                        val items = itemsOf(folder)
                             ?: shownRow(folder)?.resolvedItems.orEmpty()
                         RecommendationRowState(folder, DataState.Data(items))
                     }
@@ -485,6 +490,12 @@ class HomeScreenViewModel(
             setRecommendationRows(rows)
         }
     }
+
+    /** True while a row is missing or old because its items did not load. */
+    private var rowsFailed = false
+
+    private suspend fun itemsOf(folder: RecommendationFolder): List<AppMediaItem>? =
+        mediaItemRepository.fetchRecommendationRowItems(folder).also { if (it == null) rowsFailed = true }
 
     private fun shownRow(folder: RecommendationFolder): RecommendationRowState? =
         _state.value.recommendations.dataOrNull?.firstOrNull { it.folder.isSameRow(folder) }

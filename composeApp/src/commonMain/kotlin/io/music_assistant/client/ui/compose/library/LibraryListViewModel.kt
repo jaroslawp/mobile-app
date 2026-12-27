@@ -47,11 +47,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.library_error
 import musicassistantclient.composeapp.generated.resources.toast_error_add_by_url
 import musicassistantclient.composeapp.generated.resources.toast_error_create_playlist
 import musicassistantclient.composeapp.generated.resources.toast_error_import_playlist
@@ -130,6 +132,9 @@ class LibraryListViewModel(
     val audiobookArtistTypes = _audiobookArtistTypes.asStateFlow()
     private var optionsRequested = false
 
+    /** The list ends early because a page did not load. */
+    private var loadMoreFailed = false
+
     init {
         viewModelScope.launch {
             searchTrigger
@@ -164,6 +169,17 @@ class LibraryListViewModel(
                         if (change.item.mediaType == _state.value.listedMediaType) loadFirstPage()
                     // Cheap in-place removal; ordering of the rest is unaffected.
                     is MediaItemChange.Deleted -> removeItem(change.item)
+                }
+            }
+        }
+
+        // An error or a cut list from an outage must not stay after it.
+        viewModelScope.launch {
+            apiClient.isReadyForCommands.filter { it }.collect {
+                if (_state.value.dataState is DataState.Error) loadFirstPage()
+                if (loadMoreFailed) {
+                    loadMoreFailed = false
+                    _state.update { it.copy(hasMore = true) }
                 }
             }
         }
@@ -326,7 +342,9 @@ class LibraryListViewModel(
                     )
                 } ?: run {
                 Logger.e("Error loading more for $mediaType:", result.exceptionOrNull())
-                // Stop loading more on error
+                // Stop loading more on error, else the list would ask without end.
+                loadMoreFailed = true
+                _toasts.emit(getString(Res.string.library_error))
                 _state.update {
                     it.copy(
                         isLoadingMore = false,
@@ -548,6 +566,7 @@ class LibraryListViewModel(
     private fun loadFirstPage() {
         viewModelScope.launch {
             val searchQuery = state.value.serverSearchQuery()
+            loadMoreFailed = false
             updateState(DataState.Loading())
             // Before the request: a 2.11 server rejects a field that the list does not offer.
             val listedMediaType = state.value.listedMediaType

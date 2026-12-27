@@ -12,6 +12,9 @@ import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.navigationChapters
+import io.music_assistant.client.data.play.AudioNotice
+import io.music_assistant.client.data.play.PlayDispatcher
+import io.music_assistant.client.data.play.label
 import io.music_assistant.client.utils.monotonicMs
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -19,6 +22,12 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_failed
+import musicassistantclient.composeapp.generated.resources.play_status_retrying
+import musicassistantclient.composeapp.generated.resources.play_status_waiting
+import org.jetbrains.compose.resources.getString
 import kotlin.math.abs
 
 /**
@@ -143,6 +152,7 @@ internal fun buildNowPlayingTrack(
     playerData: PlayerData?,
     currentChapter: ResolvedChapter? = null,
     chapterNavigationEnabled: Boolean = false,
+    status: String? = null,
 ): NowPlayingTrack? {
     val currentItem = playerData?.queueInfo?.currentItem ?: return null
     val base = withRadioStreamMetadata(
@@ -152,12 +162,33 @@ internal fun buildNowPlayingTrack(
     ).copy(
         hasChapterNavigation = chapterNavigationEnabled &&
             currentItem.track.navigationChapters() != null,
-    )
+    ).withStatus(status, playerData)
     if (currentChapter == null) return base
     return base.copy(
         album = currentChapter.displayName ?: base.album,
         duration = currentChapter.duration,
     )
+}
+
+/**
+ * The system screens have no line for a status, so it takes the place of the title, and the name
+ * of what it is about moves below it, as in the Android session. Audio from the buffer still
+ * sounds, so that status only takes the line below.
+ */
+private fun NowPlayingTrack.withStatus(status: String?, playerData: PlayerData): NowPlayingTrack = when {
+    status == null -> this
+    playerData.shownNotice == AudioNotice.PLAYING_FROM_BUFFER -> copy(artist = status)
+    else -> copy(title = status, artist = playerData.playTarget?.name?.takeIf { it.isNotBlank() } ?: title)
+}
+
+/** The status of the local player in words, or null when "playing" and "paused" tell the truth. */
+internal suspend fun PlayerData.soundStatus(): String? = when {
+    isPlayFailed -> getString(Res.string.play_status_failed)
+    isWaitingForConnection -> getString(Res.string.play_status_waiting)
+    isConnectingToPlay && playAttempt > 1 ->
+        getString(Res.string.play_status_retrying, playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+    isConnectingToPlay -> getString(Res.string.play_status_connecting)
+    else -> shownNotice?.let { getString(it.label) }
 }
 
 /**
@@ -195,13 +226,15 @@ internal fun buildNowPlayingTransport(
     val queueInfo = playerData?.queueInfo ?: return null
     val track = queueInfo.currentItem?.track ?: return null
     val isPlaying = playerData.player.isPlaying
+    // Silent, whatever the server says: the clock on the screen must stand still.
+    val isSounding = isPlaying && playerData.shownNotice?.isSilent != true
     val absoluteElapsedSec = positionTracker.effectiveSec(queueInfo.id) ?: queueInfo.elapsedTime
     return NowPlayingTransport(
         mediaItemId = track.itemId,
         isPlaying = isPlaying,
         elapsedSec = absoluteElapsedSec?.let { currentChapter?.relativeSec(it) ?: it },
         anchorMs = anchorMs,
-        rate = if (isPlaying && !positionTracker.isFrozenUntilConfirmed(queueInfo.id)) {
+        rate = if (isSounding && !positionTracker.isFrozenUntilConfirmed(queueInfo.id)) {
             queueInfo.playbackSpeed ?: 1.0
         } else {
             0.0

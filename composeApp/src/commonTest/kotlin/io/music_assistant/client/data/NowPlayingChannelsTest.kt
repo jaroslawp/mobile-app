@@ -23,6 +23,7 @@ import io.music_assistant.client.data.model.client.testAudiobook
 import io.music_assistant.client.data.model.client.testPodcastEpisode
 import io.music_assistant.client.data.model.client.testRadio
 import io.music_assistant.client.data.model.client.testTrack
+import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.ui.compose.common.DataState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -125,6 +126,36 @@ class NowPlayingTrackChannelTest {
             buildNowPlayingTrack(playerData(testAudiobook(), queueInfo(queueId = "queue-1")))!!
                 .isLongFormContent,
         )
+    }
+}
+
+class NowPlayingStatusTest {
+    private val data = playerData(testTrack(), queueInfo(queueId = "queue-1"))
+    private val name = buildNowPlayingTrack(data)!!.title
+
+    private fun silent(notice: AudioNotice) = data.copy(
+        player = data.player.copy(isPlaying = true),
+        audioNotice = notice,
+    )
+
+    @Test
+    fun aSilentPlayerShowsItsStatusAsTheTitleAndTheClockStands() {
+        val silent = silent(AudioNotice.BUFFERING)
+        val shown = buildNowPlayingTrack(silent, status = "Buffering")!!
+
+        assertEquals("Buffering", shown.title)
+        assertEquals(name, shown.artist)
+        assertEquals(0.0, buildNowPlayingTransport(silent, PlayerPositionTracker())!!.rate)
+    }
+
+    @Test
+    fun audioFromTheBufferKeepsTheTitleAndTheClockRuns() {
+        val sounding = silent(AudioNotice.PLAYING_FROM_BUFFER)
+        val shown = buildNowPlayingTrack(sounding, status = "Reconnecting")!!
+
+        assertEquals(name, shown.title)
+        assertEquals("Reconnecting", shown.artist)
+        assertEquals(1.0, buildNowPlayingTransport(sounding, PlayerPositionTracker())!!.rate)
     }
 }
 
