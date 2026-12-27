@@ -265,6 +265,7 @@ fun sharedModule(
                 requestRecovery = apiClient::requestCommandRecovery,
                 startedAfterAll = apiClient::playStartedAfterAll,
                 pauseAgain = localPlayer::pauseAgain,
+                taken = localPlayer::awaitSound,
                 resolveName = { uri ->
                     val item = apiClient.sendRequest(Request.Library.itemByUri(uri)).getOrNull()?.result
                     ((item as? JsonObject)?.get("name") as? JsonPrimitive)?.contentOrNull

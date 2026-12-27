@@ -499,10 +499,10 @@ class LocalPlayerAdapter(
 
     // --- Optimistic UI updates ---
 
-    private fun armPendingPlayTimeout() {
+    private fun armPendingPlayTimeout(timeoutMs: Long = PENDING_PLAY_TIMEOUT_MS) {
         pendingPlayTimeoutJob?.cancel()
         pendingPlayTimeoutJob = launch {
-            delay(PENDING_PLAY_TIMEOUT_MS)
+            delay(timeoutMs)
             updateData { current ->
                 if (current?.pendingPlay == true && !current.player.isPlaying) {
                     log.w { "Pending play timed out without confirmation; clearing spinner" }
@@ -628,6 +628,16 @@ class LocalPlayerAdapter(
         updateData { current ->
             current?.copy(player = current.player.copy(isPlaying = false), pendingPlay = false)
         }
+    }
+
+    /**
+     * The server has taken a play for [queueOrPlayerId], and its sound can take many seconds more.
+     * Until then the player still counts as starting, or it would look idle.
+     */
+    fun awaitSound(queueOrPlayerId: String) {
+        if (!ownsQueue(queueOrPlayerId) || outputHeld) return
+        updateData { current -> if (current?.player?.isPlaying == false) current.copy(pendingPlay = true) else current }
+        armPendingPlayTimeout(SOUND_TIMEOUT_MS)
     }
 
     // --- Server event reconciliation ---
@@ -831,6 +841,9 @@ class LocalPlayerAdapter(
 
         /** Backstop for play requests that neither confirm nor fail. */
         const val PENDING_PLAY_TIMEOUT_MS = 10_000L
+
+        /** A radio station can need this long after the server has taken the play. */
+        const val SOUND_TIMEOUT_MS = 20_000L
 
         /** A format change while offline must not pause and play much later. */
         const val FORMAT_RESTART_WAIT_MS = 30_000L

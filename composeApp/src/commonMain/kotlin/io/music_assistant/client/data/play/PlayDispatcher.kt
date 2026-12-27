@@ -60,6 +60,8 @@ class PlayDispatcher(
     private val startedAfterAll: suspend (queueId: String, uri: String?, plain: Boolean) -> Boolean =
         { _, _, _ -> false },
     private val pauseAgain: (queueId: String) -> Unit = {},
+    /** The server took a request that starts playback: the sound follows later. */
+    private val taken: (queueId: String) -> Unit = {},
     private val beforeResume: suspend (queueId: String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val beforeSend: suspend (queueId: String) -> Unit = {},
@@ -291,6 +293,7 @@ class PlayDispatcher(
 
                 else -> {
                     if (starts) leftInQueue.update { it - queueId }
+                    if (starts && queueId !in stopped.value) taken(queueId)
                     return pauseIfStopped(queueId)
                 }
             }
