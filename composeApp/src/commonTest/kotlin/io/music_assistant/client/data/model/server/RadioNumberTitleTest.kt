@@ -36,6 +36,14 @@ class RadioNumberTitleTest {
     }
 
     @Test
+    fun `a number repeated as the artist gives way too`() {
+        val media = media("radio", "6012", artist = "6012")
+
+        assertEquals("NOSTALGIE", media.title)
+        assertNull(media.artist)
+    }
+
+    @Test
     fun `real songs and tracks named by a number stay`() {
         val song = media("radio", "1984", artist = "David Bowie")
         assertEquals("1984", song.title)

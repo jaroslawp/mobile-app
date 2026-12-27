@@ -81,7 +81,7 @@ class PlayerFactory(
         val stationName = album?.takeIf { clientMediaType == MediaType.RADIO && it.isNotBlank() && hasNumberForTitle() }
         PlayerMedia(
             title = stationName ?: title,
-            artist = artist,
+            artist = artist.takeIf { stationName == null },
             album = album.takeIf { stationName == null },
             imageUrl = imageUrl?.takeIf { stationName == null }?.let(apiClient::rebaseServerImageUrl),
             // A radio stream has a duration only for a song it reports its position in.
@@ -95,9 +95,14 @@ class PlayerFactory(
         )
     }
 
-    /** Some stations send an internal number ("9999999") where the song's title belongs. */
-    private fun ServerPlayerMedia.hasNumberForTitle(): Boolean =
-        artist.isNullOrBlank() && title?.trim()?.let { it.isNotEmpty() && it.all(Char::isDigit) } == true
+    /**
+     * Some stations send an internal number ("9999999") where the song's title belongs. The server
+     * then names no artist, or repeats the number as the artist.
+     */
+    private fun ServerPlayerMedia.hasNumberForTitle(): Boolean {
+        val number = title?.trim()?.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: return false
+        return artist.isNullOrBlank() || artist?.trim() == number
+    }
 
     private fun ServerPlayerMedia.timing(): SongTiming? {
         val songDuration = duration?.takeIf { it > 0 } ?: return null
