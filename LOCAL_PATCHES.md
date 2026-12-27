@@ -15,6 +15,9 @@ Nothing on this branch is meant for upstream.
   independently of the Play Store app. It keeps the app's normal name.
 - Launcher icon with a red "T" (`androidApp/src/debug/res/drawable/`). Themed (monochrome)
   icons do not show the colour.
+- No heart for the song on air on a radio stream: the server finds such a song only in its own music
+  sources, and with local files only it refuses nearly always (the car then showed the error over the
+  whole player). The phone's player shows the station's own heart instead.
 
 ## Build and install
 

@@ -325,8 +325,8 @@ class PlayerDataHasFavoritableStreamTrackTest {
     }
 
     @Test
-    fun realTitleAtOrAboveSchema27IsFavoritable() {
-        assertTrue(radioPlayerData(streamMedia()).canFavoriteCurrentlyPlaying(27))
+    fun realTitleAtOrAboveSchema27IsNotFavoritableInThisBuild() {
+        assertFalse(radioPlayerData(streamMedia()).canFavoriteCurrentlyPlaying(27))
     }
 }
 
