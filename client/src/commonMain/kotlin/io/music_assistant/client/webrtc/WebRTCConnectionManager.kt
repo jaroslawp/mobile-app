@@ -88,6 +88,7 @@ class WebRTCConnectionManager(
     private var dataChannel: DataChannelWrapper? = null
     private var sendspinDataChannelInternal: DataChannelWrapper? = null
     private var httpProxyDataChannelInternal: DataChannelWrapper? = null
+    private val lateChannels = LateChannels()
     private var signalingMessageListenerJob: Job? = null
     private var iceCandidateJob: Job? = null
     private var dataChannelListenerJob: Job? = null
@@ -147,19 +148,21 @@ class WebRTCConnectionManager(
     /**
      * Opens a channel for [label] on the live peer connection, signalled in-band like
      * [openHttpProxyChannel]. The server must know the label, so callers gate on the schema
-     * version first. The caller owns the channel and closes it. Null when there is no peer
-     * connection or the channel does not open in time.
+     * version first. The caller owns the channel and closes it; the teardown of the peer closes
+     * it too. Null when there is no peer connection or the channel does not open in time.
      */
     suspend fun openDataChannel(label: String): DataChannelWrapper? {
         val pc = peerConnection ?: return null
         // A reopen follows a lost channel, so record the path at that moment.
         scope.launch { pc.logStats("channel-open label=${safeChannelLabel(label)}") }
         val channel = pc.createDataChannel(label = label, ordered = true)
+        lateChannels.add(channel)
         val opened = withTimeoutOrNull(CHANNEL_OPEN_TIMEOUT_MS) {
-            channel.state.first { it == DataChannelState.Open }
+            channel.state.first { it == DataChannelState.Open || it == DataChannelState.Closed }
         }
-        if (opened == null) {
-            logger.w { "$label channel did not open within ${CHANNEL_OPEN_TIMEOUT_MS}ms" }
+        // A teardown that ran before the add above did not see this channel.
+        if (opened != DataChannelState.Open || peerConnection !== pc) {
+            logger.w { "$label channel did not open (state=$opened)" }
             channel.close()
             return null
         }
@@ -671,6 +674,8 @@ class WebRTCConnectionManager(
 
             httpProxyDataChannelInternal?.close()
             httpProxyDataChannelInternal = null
+
+            lateChannels.closeAll()
 
             peerConnection?.close()
             peerConnection = null
