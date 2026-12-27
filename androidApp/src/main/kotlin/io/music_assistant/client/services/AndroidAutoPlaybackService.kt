@@ -25,15 +25,20 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.command_not_sent
 import musicassistantclient.composeapp.generated.resources.media_error_connection_lost
 import musicassistantclient.composeapp.generated.resources.media_error_reconnecting
+import musicassistantclient.composeapp.generated.resources.voice_nothing_found
+import musicassistantclient.composeapp.generated.resources.voice_player_not_ready
 import org.jetbrains.compose.resources.getString
 import org.koin.android.ext.android.inject
 
@@ -150,6 +155,10 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
         androidAutoLog.i {
             "Real media host '$packageName' — promoting to AA owner (projection=$isProjectionHost)"
         }
+        library.onNothingToPlay = { unreachable ->
+            val text = if (unreachable) Res.string.command_not_sent else Res.string.voice_nothing_found
+            sharedSession.showTransientError(getString(text))
+        }
         sharedSession.bindAutoHost(autoPlayHandler, isProjectionHost = isProjectionHost)
         dataSource.apiClient.onExternalConsumerActive()
         observeSessionState()
@@ -206,6 +215,7 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
                         "Local player did not initialize within 10s — dropping " +
                             "(query=\"$query\"). Open the app once to bootstrap it."
                     }
+                    sharedSession.showTransientError(getString(Res.string.voice_player_not_ready))
                     return@launch
                 }
                 androidAutoLog.i { "Dispatching to AutoLibrary (local player ready)" }
@@ -262,12 +272,18 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
     private fun observeSessionState() {
         scope.launch {
             var wasAuthenticated = false
-            dataSource.apiClient.sessionState.collect { state ->
+            // While the local player still plays, or says itself why it is silent, an error would
+            // hide that and stand over music that goes on.
+            val playerSpeaks = dataSource.localPlayer
+                .map { it?.player?.isPlaying == true || it?.isWaitingForSound == true || it?.isPlayFailed == true }
+                .distinctUntilChanged()
+            combine(dataSource.apiClient.sessionState, playerSpeaks, ::Pair).collect { (state, speaks) ->
                 when (state) {
                     is SessionState.Connected -> {
                         if (state.dataConnectionState is DataConnectionState.Authenticated) {
-                            sharedSession.clearErrorState()
+                            // Only on the way in: a server error shown later has its own time.
                             if (!wasAuthenticated) {
+                                sharedSession.clearErrorState()
                                 wasAuthenticated = true
                                 // Drop stale cached lists from a prior server session before
                                 // AA re-pulls. One-shot, not cyclic.
@@ -279,10 +295,14 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
 
                     is SessionState.Reconnecting -> {
                         wasAuthenticated = false
-                        sharedSession.setErrorState(
-                            PlaybackStateCompat.ERROR_CODE_APP_ERROR,
-                            getString(Res.string.media_error_reconnecting),
-                        )
+                        if (speaks) {
+                            sharedSession.clearErrorState()
+                        } else {
+                            sharedSession.setErrorState(
+                                PlaybackStateCompat.ERROR_CODE_APP_ERROR,
+                                getString(Res.string.media_error_reconnecting),
+                            )
+                        }
                     }
 
                     is SessionState.Disconnected.Error -> {

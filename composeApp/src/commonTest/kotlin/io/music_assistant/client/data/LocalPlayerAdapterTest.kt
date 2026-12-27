@@ -126,6 +126,29 @@ class LocalPlayerAdapterTest {
     }
 
     @Test
+    fun starvationMarksAnInterruptionUntilSomebodyPauses() = runBlocking<Unit> {
+        playing()
+        val pauses = adapter.intendedPauses
+        player.emit(PlayerEvent.PlaybackStopped(StopCause.Starved))
+        await { adapter.interrupted.value.takeIf { it } }
+        assertEquals(pauses, adapter.intendedPauses, "nobody paused")
+
+        adapter.handleLocalCommand(requireNotNull(adapter.localPlayerData.value), PlayerAction.Pause)
+
+        assertFalse(adapter.interrupted.value)
+        assertEquals(pauses + 1, adapter.intendedPauses)
+    }
+
+    @Test
+    fun aFocusLossIsNoInterruption() = runBlocking<Unit> {
+        playing()
+        player.emit(PlayerEvent.PlaybackStopped(StopCause.FocusLost))
+        client.nextSent()
+
+        assertFalse(adapter.interrupted.value)
+    }
+
+    @Test
     fun theServerConfirmingThePauseReleasesTheHoldAndTheSession() = runBlocking<Unit> {
         val local = playing()
         player.emit(PlayerEvent.PlaybackStopped(StopCause.Starved))

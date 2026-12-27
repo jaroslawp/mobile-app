@@ -52,6 +52,25 @@ class PlayDispatcherTest {
     }
 
     @Test
+    fun `a tap on a queue row plays its item and shows its name`() = runTest {
+        val sent = mutableListOf<Request>()
+        val gate = CompletableDeferred<Result<Answer>>()
+        val client = object : StubServiceClient() {
+            override suspend fun sendRequest(request: Request): Result<Answer> {
+                sent += request
+                return gate.await()
+            }
+        }
+        val dispatcher = PlayDispatcher(client, backgroundScope)
+
+        dispatcher.play(PlayRequest(QUEUE, emptyList(), option = null, queueItemId = "row", name = "Song"))
+        runCurrent()
+
+        assertEquals("row", sent.single().args?.get("index")?.jsonPrimitive?.content)
+        assertEquals("Song", dispatcher.targets.value[QUEUE]?.name)
+    }
+
+    @Test
     fun `a failed request does not stop the next one`() = runTest {
         val client = GatedClient()
         val dispatcher = PlayDispatcher(client, backgroundScope)

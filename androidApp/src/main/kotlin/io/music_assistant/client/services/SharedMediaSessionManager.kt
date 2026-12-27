@@ -38,6 +38,7 @@ import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.withPresentationChapter
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
@@ -761,6 +762,8 @@ class SharedMediaSessionManager(
             return
         }
         val state = when {
+            // Playing for the server, but silent: the position must not run on.
+            data.audioNotice?.isSilent == true -> PlaybackStateCompat.STATE_BUFFERING
             data.isPlaying -> PlaybackStateCompat.STATE_PLAYING
             // The host shows its own "loading" indicator for this state.
             data.isBuffering -> PlaybackStateCompat.STATE_BUFFERING
@@ -771,7 +774,7 @@ class SharedMediaSessionManager(
             .setState(
                 state,
                 data.elapsedTime ?: PlaybackState.PLAYBACK_POSITION_UNKNOWN,
-                if (data.isPlaying) 1f else 0f,
+                if (state == PlaybackStateCompat.STATE_PLAYING) 1f else 0f,
                 data.elapsedUpdateTimeMs ?: SystemClock.elapsedRealtime(),
             )
             .setActiveQueueItemId(
@@ -807,6 +810,9 @@ class SharedMediaSessionManager(
     private fun statusText(data: MediaNotificationData): String? = when {
         data.playFailed -> strings?.failed
         !data.isBuffering -> null
+        data.audioNotice == AudioNotice.BUFFERING -> strings?.buffering
+        data.audioNotice == AudioNotice.CONNECTION_LOST -> strings?.connectionLost
+        data.audioNotice == AudioNotice.RESUMING -> strings?.resuming
         data.playWaiting -> strings?.waiting
         data.playAttempt > 1 -> strings?.retrying(data.playAttempt, PlayDispatcher.MAX_ATTEMPTS)
         else -> strings?.connecting
@@ -819,6 +825,7 @@ class SharedMediaSessionManager(
         if (statusText(data) != null) {
             return data.playTarget ?: data.stationName?.takeIf { it.isNotBlank() } ?: data.name ?: ""
         }
+        if (data.audioNotice == AudioNotice.PLAYING_FROM_BUFFER) strings?.let { return it.fromBuffer }
         val artist = data.chapterName ?: data.artist ?: strings?.unknownArtist ?: ""
         val player = data.playerName?.takeIf { multiPlayer } ?: return artist
         return strings?.artistWithPlayer(artist, player) ?: artist

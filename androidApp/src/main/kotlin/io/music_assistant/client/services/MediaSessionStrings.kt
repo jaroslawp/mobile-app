@@ -17,8 +17,12 @@ import musicassistantclient.composeapp.generated.resources.media_artist_on_playe
 import musicassistantclient.composeapp.generated.resources.media_queue_now_playing
 import musicassistantclient.composeapp.generated.resources.media_unknown_artist
 import musicassistantclient.composeapp.generated.resources.media_unknown_track
+import musicassistantclient.composeapp.generated.resources.play_status_buffering
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_connection_lost
 import musicassistantclient.composeapp.generated.resources.play_status_failed
+import musicassistantclient.composeapp.generated.resources.play_status_from_buffer
+import musicassistantclient.composeapp.generated.resources.play_status_resuming
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.play_status_waiting
 import org.jetbrains.compose.resources.getString
@@ -48,6 +52,10 @@ class MediaSessionStrings internal constructor(
     val connecting: String,
     val failed: String,
     val waiting: String,
+    val buffering: String,
+    val connectionLost: String,
+    val resuming: String,
+    val fromBuffer: String,
     private val retryingTemplate: String,
     val episodeNumbers: EpisodeNumberFormat,
     private val artistOnPlayerTemplate: String,
@@ -79,6 +87,10 @@ class MediaSessionStrings internal constructor(
             connecting = getString(Res.string.play_status_connecting),
             failed = getString(Res.string.play_status_failed),
             waiting = getString(Res.string.play_status_waiting),
+            buffering = getString(Res.string.play_status_buffering),
+            connectionLost = getString(Res.string.play_status_connection_lost),
+            resuming = getString(Res.string.play_status_resuming),
+            fromBuffer = getString(Res.string.play_status_from_buffer),
             retryingTemplate = getString(Res.string.play_status_retrying),
             episodeNumbers = EpisodeNumberFormat.load(),
             artistOnPlayerTemplate = getString(Res.string.media_artist_on_player),

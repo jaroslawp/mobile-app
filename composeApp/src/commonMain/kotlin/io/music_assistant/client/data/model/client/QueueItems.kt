@@ -26,6 +26,9 @@ data class QueueItems(
     fun mapTracks(transform: (QueueTrack) -> QueueTrack): QueueItems =
         copy(loaded = loaded.mapValues { transform(it.value) })
 
+    /** The name of the loaded item [itemId], or null while it is not loaded. */
+    fun nameOf(itemId: String): String? = loaded.values.firstOrNull { it.id == itemId }?.track?.displayName
+
     /** Keeps only the entries whose index passes [keep]. */
     fun filterIndices(keep: (Int) -> Boolean): QueueItems = copy(loaded = loaded.filterKeys(keep))
 

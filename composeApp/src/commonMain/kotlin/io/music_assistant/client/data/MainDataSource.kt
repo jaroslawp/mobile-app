@@ -62,7 +62,11 @@ import io.music_assistant.client.data.model.server.supportsDislike
 import io.music_assistant.client.data.model.server.supportsExternalItems
 import io.music_assistant.client.data.model.server.supportsPlaylistAccess
 import io.music_assistant.client.data.model.server.supportsSearchSources
+import io.music_assistant.client.data.play.AudioNotice
+import io.music_assistant.client.data.play.AudioNoticeInput
 import io.music_assistant.client.data.play.PlayDispatcher
+import io.music_assistant.client.data.play.PlayRequest
+import io.music_assistant.client.data.play.settled
 import io.music_assistant.client.data.repository.MediaItemChange
 import io.music_assistant.client.data.repository.MediaItemRepository
 import io.music_assistant.client.data.repository.ProviderRepository
@@ -97,6 +101,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -110,6 +115,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlin.coroutines.CoroutineContext
+import io.music_assistant.sendspin.api.PlayerState as SendspinPlayerState
 
 /**
  * Marks the players whose queue has a play request in flight: [localBusyQueueIds] from this
@@ -175,6 +181,12 @@ internal fun mergeFullQueueSnapshot(
 /** The core controller whose config holds the player-wide settings, `volume_step` among them. */
 private const val CORE_DOMAIN_PLAYERS = "players"
 
+/** Gives the server time to go on by itself after a reconnect. */
+private const val RESUME_DELAY_MS = 3_000L
+
+/** How long "Resuming" may stand without a sound before "paused" is the truth again. */
+private const val RESUME_NOTICE_MS = 20_000L
+
 @OptIn(FlowPreview::class)
 class MainDataSource(
     private val settings: SettingsRepository,
@@ -213,6 +225,7 @@ class MainDataSource(
         val playAttempts: Map<String, Int>,
         val queueItems: Map<String, QueueItems>,
         val playTargets: Map<String, PlayTarget>,
+        val audioNotice: AudioNotice?,
     )
 
     /** Local (Sendspin) player lifecycle, state and commands live in the controller. */
@@ -363,7 +376,7 @@ class MainDataSource(
     // player, exactly as [buildPlayerDataList] does for `_playersData`. Without this, the
     // Android-Auto host path (which sources `localPlayer`, not `_playersData`) never sees the
     // override and the heart only flips after a real server update.
-    val localPlayer: StateFlow<PlayerData?> =
+    private val localPlayerWithRequest: StateFlow<PlayerData?> =
         combine(
             localPlayerController.localPlayerData,
             _favoriteOverrides,
@@ -381,6 +394,18 @@ class MainDataSource(
                 )
             }
         }.stateIn(this, SharingStarted.Eagerly, null)
+
+    /** The notice about the sound of the local player, once it has lasted long enough to be shown. */
+    private val localAudioNotice: StateFlow<AudioNotice?> =
+        combine(
+            localPlayerController.audioNotice,
+            localPlayerWithRequest.map { it?.isConnectingToPlay == true }.distinctUntilChanged(),
+            ::AudioNoticeInput,
+        ).settled().stateIn(this, SharingStarted.Eagerly, null)
+
+    val localPlayer: StateFlow<PlayerData?> =
+        combine(localPlayerWithRequest, localAudioNotice) { data, notice -> data?.copy(audioNotice = notice) }
+            .stateIn(this, SharingStarted.Eagerly, null)
 
     /** Local player paired with the chapter every system-media channel presents. */
     private val localPlayerPresentation =
@@ -630,10 +655,10 @@ class MainDataSource(
                 combine(
                     _favoriteOverrides,
                     combine(playDispatcher.busyQueueIds, playDispatcher.attempts, ::Pair),
-                    combine(queueItemsStore.items, playDispatcher.targets, ::Pair),
+                    combine(queueItemsStore.items, playDispatcher.targets, localAudioNotice, ::Triple),
                     ::Triple,
                 ),
-            ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, itemsAndTargets) ->
+            ) { players, sortedIds, queues, localData, (favOverrides, busyAndAttempts, itemsTargetsNotice) ->
                 val (busyQueueIds, playAttempts) = busyAndAttempts
                 PlayerBuildInputs(
                     players,
@@ -643,8 +668,9 @@ class MainDataSource(
                     favOverrides,
                     busyQueueIds,
                     playAttempts,
-                    itemsAndTargets.first,
-                    itemsAndTargets.second,
+                    itemsTargetsNotice.first,
+                    itemsTargetsNotice.second,
+                    itemsTargetsNotice.third,
                 )
             }
                 .debounce(Timings.EVENT_DEBOUNCE) // Small debounce to batch rapid updates, but don't delay initial load
@@ -661,7 +687,7 @@ class MainDataSource(
                                 serverPlayers,
                                 input.sortedIds,
                                 input.queues,
-                                input.localData,
+                                input.localData?.copy(audioNotice = input.audioNotice),
                                 input.favoriteOverrides,
                                 input.busyQueueIds,
                                 input.playAttempts,
@@ -690,6 +716,7 @@ class MainDataSource(
             // the session is ready, so it clears the flag.
             var wantPlaying = false
             var wasReady = false
+            var pauses = localPlayerController.intendedPauses
             combine(
                 apiClient.sessionState
                     .map { (it as? SessionState.Connected)?.dataConnectionState is DataConnectionState.Authenticated }
@@ -698,8 +725,13 @@ class MainDataSource(
             ) { ready, local -> ready to local }.collect { (ready, local) ->
                 if (ready && !wasReady && wantPlaying) {
                     wantPlaying = false
+                    // A pause pressed during the outage is meant as well.
+                    if (pauses != localPlayerController.intendedPauses) {
+                        wasReady = true
+                        return@collect
+                    }
                     launch {
-                        delay(3_000)
+                        delay(RESUME_DELAY_MS)
                         val now = localPlayer.value
                         if (now != null && !now.player.isPlaying && !now.pendingPlay) {
                             log.i { "Connection back: the local player was playing before the loss - sending Play" }
@@ -708,9 +740,31 @@ class MainDataSource(
                     }
                 } else if (ready) {
                     wantPlaying = local != null && (local.player.isPlaying || local.pendingPlay)
+                    pauses = localPlayerController.intendedPauses
                 }
                 wasReady = ready
             }
+        }
+        launch {
+            // The audio connection can drop alone, with the session up all the time: the block above
+            // sees nothing then. The audio ran out, so go on once both connections are there.
+            combine(
+                localPlayerController.interrupted,
+                apiClient.isReadyForCommands,
+                sendspinState.map { it is SendspinPlayerState.Connected },
+            ) { interrupted, ready, linked -> interrupted && ready && linked }
+                .distinctUntilChanged()
+                .collectLatest { canGoOn ->
+                    if (!canGoOn) return@collectLatest
+                    delay(RESUME_DELAY_MS)
+                    val now = localPlayer.value ?: return@collectLatest
+                    if (!now.player.isPlaying && !now.isConnectingToPlay) {
+                        log.i { "The audio ran out and the connection is back: sending Play" }
+                        playerAction(now, PlayerAction.Play)
+                    }
+                    delay(RESUME_NOTICE_MS)
+                    localPlayerController.endInterruption()
+                }
         }
         launch {
             // A server info refresh (`core_state_updated`) makes a new state of the same session.
@@ -1416,7 +1470,7 @@ class MainDataSource(
             return
         }
         val resolved = playerRequestFactory.resolve(data, action)
-        launch { sendResolved(data, resolved) }
+        launch { sendResolved(data, resolved, ::onRemoteCommandLost) }
     }
 
     /**
@@ -1440,14 +1494,26 @@ class MainDataSource(
     override suspend fun sendRemotePlayerAction(data: PlayerData, action: PlayerAction): Boolean =
         sendResolved(data, playerRequestFactory.resolve(data, action))
 
+    /** Only for the transport buttons: a volume slider sends many commands, and each would speak up. */
+    private fun onRemoteCommandLost(action: PlayerAction) {
+        val transport = action.movesPlayback || action == PlayerAction.Pause ||
+            action == PlayerAction.Stop || action == PlayerAction.TogglePlayPause
+        if (transport) localPlayerController.reportNotSent()
+    }
+
     /** True if the server took the request: it answered, and not with an error. */
-    private suspend fun sendResolved(data: PlayerData, action: PlayerAction): Boolean {
+    private suspend fun sendResolved(
+        data: PlayerData,
+        action: PlayerAction,
+        onLost: (PlayerAction) -> Unit = {},
+    ): Boolean {
         val request = playerRequestFactory.buildRequest(data, action) ?: return false
         val result = apiClient.sendRequest(request)
         if (result.isFailure) {
             log.e(
                 result.exceptionOrNull(),
             ) { "Failed to send player action request for ${data.player.name}: $action" }
+            onLost(action)
         }
         // A received RPC error is still a successful transport response.
         val taken = result.getOrNull()?.json?.containsKey("error_code") == false
@@ -1487,15 +1553,23 @@ class MainDataSource(
         }
     }
 
+    private fun queueItemName(queueId: String, itemId: String): String =
+        (playersData.value as? DataState.Data)?.data
+            ?.firstOrNull { it.queueInfo?.id == queueId }
+            ?.queueItems?.let { items -> items.nameOf(itemId) }
+            .orEmpty()
+
     fun queueAction(action: QueueAction) {
         launch {
             when (action) {
                 is QueueAction.PlayQueueItem -> {
-                    localPlayerController.prepareQueue(action.queueId)
-                    apiClient.sendRequest(
-                        Request.Queue.playIndex(
-                            queueId = action.queueId,
+                    playDispatcher.play(
+                        PlayRequest(
+                            queueOrPlayerId = action.queueId,
+                            media = emptyList(),
+                            option = null,
                             queueItemId = action.queueItemId,
+                            name = queueItemName(action.queueId, action.queueItemId),
                         ),
                     )
                 }

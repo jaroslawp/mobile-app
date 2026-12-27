@@ -61,6 +61,22 @@ class LocalCommandQueueTest {
     }
 
     @Test
+    fun aDroppedNextIsReportedAndOneReplacedByAPauseIsNot() = runTest {
+        var unreachable = 0
+        val queue = LocalCommandQueue(ready, ::record, backgroundScope, onUnreachable = { unreachable++ }) {}
+        ready.value = false
+
+        assertFalse(queue.sendOrDrop(listOf(request("next"))))
+        assertEquals(1, unreachable)
+
+        val next = launch { queue.sendOrDrop(listOf(request("next"))) }
+        runCurrent()
+        queue.sendOrQueue(PlayerAction.Pause, request("pause"))
+        next.join()
+        assertEquals(1, unreachable, "the pause replaced it")
+    }
+
+    @Test
     fun readyCommandsAreSentDirectlyAndFailuresAreQueued() = runTest {
         val queue = queue(backgroundScope)
         failSends = true

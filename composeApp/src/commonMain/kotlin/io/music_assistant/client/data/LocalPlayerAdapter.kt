@@ -18,6 +18,8 @@ import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.nextMovesQueue
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.AudioNotice
+import io.music_assistant.client.data.play.audioNoticeOf
 import io.music_assistant.client.data.share.DeviceAudioSource
 import io.music_assistant.client.settings.SendspinPlayerSettings
 import io.music_assistant.client.settings.SettingsRepository
@@ -48,6 +50,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -62,6 +65,7 @@ import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import musicassistantclient.composeapp.generated.resources.Res
+import musicassistantclient.composeapp.generated.resources.command_not_sent
 import musicassistantclient.composeapp.generated.resources.sendspin_failed_incompatible_protocol
 import musicassistantclient.composeapp.generated.resources.sendspin_failed_server_rejected
 import musicassistantclient.composeapp.generated.resources.sendspin_failed_setup
@@ -199,10 +203,41 @@ class LocalPlayerAdapter(
         send = apiClient::sendRequest,
         scope = this,
         onRejected = ::revertOptimisticToggle,
+        onUnreachable = ::reportNotSent,
         requestRecovery = apiClient::requestCommandRecovery,
     )
     private var pendingPlayTimeoutJob: Job? = null
     private var pausedByInterruption = false
+
+    /**
+     * True from the moment a lost connection stopped the playback until audio starts, or somebody
+     * pauses, stops or starts something. The hold alone cannot say this: a user's pause is one too.
+     */
+    private val _interrupted = MutableStateFlow(false)
+    val interrupted: StateFlow<Boolean> = _interrupted.asStateFlow()
+
+    /** Counts the pauses that were meant: after one, playback must not go on by itself. */
+    var intendedPauses = 0
+        private set
+
+    /** What the sound does when "playing" or "paused" does not say it, before any delay. */
+    val audioNotice: Flow<AudioNotice?> = combine(
+        localState.map { it.data?.player?.isPlaying == true }.distinctUntilChanged(),
+        _interrupted,
+        apiClient.sessionState,
+        apiClient.isReadyForCommands,
+        player.state,
+        ::audioNoticeOf,
+    ).distinctUntilChanged()
+
+    fun endInterruption() {
+        _interrupted.value = false
+    }
+
+    /** A command did not reach the server; nothing else on the screen would tell. */
+    fun reportNotSent() {
+        launch { errorBus.emit(getString(Res.string.command_not_sent)) }
+    }
 
     private val outputHeld: Boolean get() = localState.value.held
 
@@ -295,6 +330,7 @@ class LocalPlayerAdapter(
         when (event) {
             is PlayerEvent.PlaybackStarted -> {
                 pausedByInterruption = false
+                endInterruption()
                 localPlayerData.value?.queueInfo?.id?.let(positionTracker::confirmPlaying)
                 confirmLocalPlaying()
             }
@@ -304,7 +340,8 @@ class LocalPlayerAdapter(
                 // server starts a stream first. The player never resumes on its own.
                 StopCause.Starved -> {
                     log.w { "Playback stopped: buffer ran dry while disconnected" }
-                    pauseLocalIfPlaying()
+                    if (localPlayerData.value?.player?.isPlaying == true) _interrupted.value = true
+                    pauseLocalIfPlaying(intended = false)
                 }
 
                 StopCause.FocusLost -> {
@@ -357,8 +394,15 @@ class LocalPlayerAdapter(
      * Control Center / lock screen / Android Auto transport, and interruption handling.
      * Applies the optimistic UI update, then sends or offline-queues the request.
      */
-    fun handleLocalCommand(data: PlayerData, action: PlayerAction) {
+    fun handleLocalCommand(data: PlayerData, action: PlayerAction) = handleLocalCommand(data, action, intended = true)
+
+    /** [intended] false marks the pause after the audio ran out: playback may go on after it. */
+    private fun handleLocalCommand(data: PlayerData, action: PlayerAction, intended: Boolean) {
         val resolved = playerRequestFactory.resolve(data, resolveLocalToggle(data, action))
+        if (intended && (resolved == PlayerAction.Pause || resolved == PlayerAction.Stop)) {
+            intendedPauses++
+            endInterruption()
+        }
         if (onTransport(data, resolved)) return
         if (resolved.movesPlayback) {
             sendOrDrop(data, resolved)
@@ -411,6 +455,7 @@ class LocalPlayerAdapter(
     suspend fun prepareQueue(queueOrPlayerId: String) {
         if (!ownsQueue(queueOrPlayerId)) return
         hold(false)
+        endInterruption()
         if (player.state.value is PlayerState.Connected) return
         apiClient.requestCommandRecovery()
         withTimeoutOrNull(LocalCommandQueue.SEND_OR_DROP_WAIT_MS) {
@@ -683,6 +728,7 @@ class LocalPlayerAdapter(
      */
     fun clearState() {
         updateData { null }
+        endInterruption()
         launch { commands.clear() }
     }
 
@@ -697,8 +743,9 @@ class LocalPlayerAdapter(
         }
     }
 
-    private fun pauseLocalIfPlaying() {
-        localPlayerData.value?.takeIf { it.player.isPlaying }?.let { handleLocalCommand(it, PlayerAction.Pause) }
+    private fun pauseLocalIfPlaying(intended: Boolean = true) {
+        localPlayerData.value?.takeIf { it.player.isPlaying }
+            ?.let { handleLocalCommand(it, PlayerAction.Pause, intended) }
     }
 
     private fun PlayerData.withNowPlayingFallback(): PlayerData {

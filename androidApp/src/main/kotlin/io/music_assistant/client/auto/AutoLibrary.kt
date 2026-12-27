@@ -92,6 +92,9 @@ class AutoLibrary(
     private val librarySortRepository: LibrarySortRepository,
 ) {
     private val scope = CoroutineScope(Dispatchers.IO)
+
+    /** Told when a voice request starts nothing; the value says whether the server was out of reach. */
+    var onNothingToPlay: suspend (unreachable: Boolean) -> Unit = {}
     private val searchFlow: MutableStateFlow<Pair<String, MediaBrowserServiceCompat.Result<List<MediaItem>>>?> =
         MutableStateFlow(null)
     private val defaultIconUri = R.drawable.baseline_library_music_24.toUri(context)
@@ -724,6 +727,7 @@ class AutoLibrary(
         val artist = sr?.artists?.firstOrNull()
         if (artist == null) {
             androidAutoLog.i { "No artist match for \"$artistName\" — nothing to play." }
+            onNothingToPlay(sr == null)
             return
         }
         androidAutoLog.i {
@@ -751,6 +755,7 @@ class AutoLibrary(
         val uri = match?.uri
         if (uri == null) {
             androidAutoLog.i { "No album match (refined-by-artist=${artistName != null}) — nothing to play." }
+            onNothingToPlay(sr == null)
             return
         }
         androidAutoLog.i { "  → matched album uri=$uri" }
@@ -776,6 +781,7 @@ class AutoLibrary(
         val uri = match?.uri
         if (uri == null) {
             androidAutoLog.i { "No track match (refined-by-artist=${artistName != null}) — nothing to play." }
+            onNothingToPlay(sr == null)
             return
         }
         androidAutoLog.i { "  → matched track uri=$uri" }
@@ -795,6 +801,7 @@ class AutoLibrary(
         val uri = sr?.playlists?.firstOrNull()?.uri
         if (uri == null) {
             androidAutoLog.i { "No playlist match — nothing to play." }
+            onNothingToPlay(sr == null)
             return
         }
         androidAutoLog.i { "  → matched playlist uri=$uri" }
@@ -819,6 +826,7 @@ class AutoLibrary(
         }?.resultAs<SearchResult>()
         if (sr == null) {
             androidAutoLog.w { "Unstructured search returned null result — nothing to play." }
+            onNothingToPlay(true)
             return
         }
         androidAutoLog.i {
@@ -860,6 +868,7 @@ class AutoLibrary(
             return
         }
         androidAutoLog.i { "Unstructured search for \"$query\" produced zero hits across all media types." }
+        onNothingToPlay(false)
     }
 
     private suspend fun playArtistTracksShuffled(artist: ServerMediaItem) {
@@ -882,6 +891,7 @@ class AutoLibrary(
         }
         if (media.isEmpty()) {
             androidAutoLog.i { "Artist has no playable URIs (tracks empty AND artist.uri null)." }
+            onNothingToPlay(trackResult == null)
             return
         }
         playAndShuffle(media, shuffle = true)
@@ -897,6 +907,7 @@ class AutoLibrary(
             ?: podcast.uri
         if (latestUri == null) {
             androidAutoLog.i { "Podcast has no playable URIs (no episodes AND podcast.uri null)." }
+            onNothingToPlay(episodes == null)
             return
         }
         androidAutoLog.i { "  → playing podcast uri=$latestUri" }
@@ -918,6 +929,7 @@ class AutoLibrary(
         }
         if (pool.isEmpty()) {
             androidAutoLog.i { "No favorites AND no recently-played tracks — random fallback has no pool." }
+            onNothingToPlay(!apiClient.isReadyForCommands.value)
             return
         }
         playAndShuffle(pool.shuffled(), shuffle = true)
