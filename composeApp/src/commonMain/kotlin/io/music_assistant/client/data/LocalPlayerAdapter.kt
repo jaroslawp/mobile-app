@@ -411,7 +411,8 @@ class LocalPlayerAdapter(
         applyOptimisticUpdate(data, resolved)
         launch {
             val request = playerRequestFactory.buildRequest(data, resolved) ?: return@launch
-            commands.sendOrQueue(resolved, request)
+            // The pause after the audio ran out must not drop a Next that waits for the connection.
+            commands.sendOrQueue(resolved, request, userIntent = intended)
         }
     }
 
