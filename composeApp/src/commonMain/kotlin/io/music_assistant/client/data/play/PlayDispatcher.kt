@@ -383,7 +383,7 @@ class PlayDispatcher(
         const val ANSWER_TIMEOUT_MS = 45_000L
 
         /** A plain Play is worth waiting for: a drive through a gap in coverage takes a while. */
-        const val READY_WAIT_MS = 120_000L
+        const val READY_WAIT_MS = 300_000L
         const val MAX_ATTEMPTS = 2
         const val QUICK_REFUSAL_MS = 15_000L
         const val MAX_OUTAGES = 3

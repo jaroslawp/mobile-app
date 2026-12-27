@@ -60,4 +60,38 @@ class ReconnectBackoffTest {
         assertTrue(loop.isActive)
         loop.cancel()
     }
+
+    @Test
+    fun aWatchedLoopNeverGivesUpAndWaitsShortly() = runTest {
+        var tries = 0
+        val loop = launch {
+            runReconnectionLoop(
+                persistent = MutableStateFlow(true),
+                maxAttempts = 1,
+                onAttemptStarting = {},
+                tryConnect = { ++tries == 30 },
+            )
+        }
+        advanceTimeBy(PERSISTENT_BACKOFF_CAP_MS * 30)
+
+        assertEquals(30, tries)
+        assertTrue(loop.isCompleted)
+    }
+
+    @Test
+    fun aLongWaitEndsWhenTheCarConnects() = runTest {
+        val car = MutableStateFlow(false)
+        var tries = 0
+        val loop = launch {
+            runReconnectionLoop(persistent = car, onAttemptStarting = {}, tryConnect = { ++tries == 11 })
+        }
+        // Ten attempts take about two minutes, then the loop waits two minutes for the next one.
+        advanceTimeBy(260_000)
+        val before = tries
+        car.value = true
+        advanceTimeBy(PERSISTENT_BACKOFF_CAP_MS * 2)
+
+        assertEquals(10, before)
+        assertTrue(loop.isCompleted)
+    }
 }

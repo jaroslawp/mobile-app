@@ -489,13 +489,14 @@ class KtorServiceClient(
      * failed first attempt then retries as `Reconnecting` instead of failing to `Disconnected.Error`.
      */
     private fun openTransport(open: Effect.OpenTransport) {
-        startConnectWatchdog(open.gen)
+        startConnectWatchdog(open.gen, open.target)
         val newTransport = when (val target = open.target) {
             is SessionTarget.Direct -> DirectTransport(
                 clientProvider = { currentClient },
                 connectionInfoProvider = { target.connectionInfo },
                 parentScope = this,
                 networkAvailable = networkAvailable,
+                persistent = externalConsumerActive,
                 retryInitialFailure = open.resume,
                 onStateChange = { onTransportStateChange(open.gen) },
             )
@@ -506,6 +507,7 @@ class KtorServiceClient(
                 remoteId = target.remoteId,
                 parentScope = this,
                 networkAvailable = networkAvailable,
+                persistent = externalConsumerActive,
                 retryInitialFailure = open.resume,
                 onStateChange = { onTransportStateChange(open.gen) },
             )
@@ -542,7 +544,8 @@ class KtorServiceClient(
      * ([kickRecovery]) can reconnect. Re-armed on every connect attempt and cancelled
      * once the transport connects. A no-op if the session has progressed by then.
      */
-    private fun startConnectWatchdog(gen: Int) = startWatchdog(CONNECT_TIMEOUT_MS) { SessionEvent.WatchdogFired(gen) }
+    private fun startConnectWatchdog(gen: Int, target: SessionTarget) =
+        startWatchdog(CONNECT_TIMEOUT_MS) { SessionEvent.WatchdogFired(gen, target) }
 
     /** One watchdog at a time: the connect phase, then the wait for `server/hello`. */
     private fun startWatchdog(timeoutMs: Long, event: () -> SessionEvent) {

@@ -252,6 +252,31 @@ class SessionMachineTest {
         )
     }
 
+    // --- A car shows the app: a known server is tried again ---
+
+    @Test
+    fun aFailedFirstConnectIsTriedAgainInTheCar() {
+        val car = Lifecycle(inBackground = true, externalConsumer = true, gen = GEN)
+        val known = env(lastHistory = ConnectionHistoryEntry(type = ConnectionType.WEBRTC, remoteId = remoteId.rawId))
+        val failed = SessionEvent.Transport(GEN, webrtc, TransportState.Failed(Exception("no route")))
+
+        listOf(failed, SessionEvent.WatchdogFired(GEN, webrtc)).forEach { event ->
+            val result = step(SessionState.Connecting, event, car, known)
+            assertEquals(startEffects(webrtc, resume = true), result.actions)
+            assertTrue(result.lifecycle.externalConsumer)
+        }
+        // An address that never worked still ends in the error that the settings screen shows.
+        assertTrue(step(SessionState.Connecting, failed, car).actions.none { it is Effect.OpenTransport })
+    }
+
+    @Test
+    fun aCarThatConnectsAfterTheErrorStartsANewTry() {
+        val known = env(lastHistory = ConnectionHistoryEntry(type = ConnectionType.WEBRTC, remoteId = remoteId.rawId))
+        val result = step(SessionState.Disconnected.Error(null), SessionEvent.ExternalConsumerActive, env = known)
+
+        assertEquals(startEffects(webrtc, resume = true), result.actions)
+    }
+
     // --- Server info watchdog ---
 
     @Test

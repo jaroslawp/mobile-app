@@ -117,7 +117,7 @@ internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
 internal const val TRANSIENT_ERROR_MS = 8_000L
 
 /** As long as a plain Play waits for the server. */
-internal const val HELD_PLAY_WAIT_MS = 120_000L
+internal const val HELD_PLAY_WAIT_MS = 300_000L
 
 /**
  * Stable numeric id for a queue slot, used both as each [MediaSessionCompat.QueueItem]'s id
@@ -274,6 +274,9 @@ class SharedMediaSessionManager(
 
     private val logger = Logger.withTag("SharedSession")
 
+    // What a session without a player says while the app connects. Null: nothing.
+    private var waitingText: String? = null
+
     data class ErrorState(
         val code: Int,
         val message: String,
@@ -302,6 +305,7 @@ class SharedMediaSessionManager(
             _notificationContent.value = null
             refCount = 0
             currentError = null
+            waitingText = null
             lastData = null
             lastBitmap = null
             autoPlayHandler = null
@@ -642,22 +646,8 @@ class SharedMediaSessionManager(
     /** Says that the kept Play is being worked on; an error on show says more, so it stays. */
     @Synchronized
     private fun writeStartingToSession() {
-        val session = mediaSession ?: return
         if (!_holdingPlay.value || currentError != null) return
-        session.isActive = true
-        session.setPlaybackState(
-            PlaybackStateCompat.Builder()
-                .setActions(SESSION_TRANSPORT_ACTIONS)
-                .setState(PlaybackStateCompat.STATE_BUFFERING, 0, 0f)
-                .build(),
-        )
-        strings?.let {
-            session.setMetadata(
-                MediaMetadataCompat.Builder()
-                    .putString(MediaMetadataCompat.METADATA_KEY_TITLE, it.connecting)
-                    .build(),
-            )
-        }
+        writeStatusToSession(strings?.connecting.orEmpty())
     }
 
     @Synchronized
@@ -853,6 +843,38 @@ class SharedMediaSessionManager(
         writeIdleToSession(session)
         session.setQueue(emptyList())
         session.isActive = false
+        writeWaitingToSession()
+    }
+
+    /**
+     * What the card says while there is no player yet, because the app still connects: an empty
+     * card looks like an app that does nothing. Null takes it away; a player replaces it.
+     */
+    @Synchronized
+    fun setWaitingText(text: String?) {
+        if (waitingText == text) return
+        waitingText = text
+        if (sessionBlocked.value) writeBlockToSession()
+    }
+
+    private fun writeWaitingToSession() {
+        waitingText?.let(::writeStatusToSession)
+    }
+
+    private fun writeStatusToSession(text: String) {
+        val session = mediaSession ?: return
+        session.isActive = true
+        session.setPlaybackState(
+            PlaybackStateCompat.Builder()
+                .setActions(SESSION_TRANSPORT_ACTIONS)
+                .setState(PlaybackStateCompat.STATE_BUFFERING, 0, 0f)
+                .build(),
+        )
+        session.setMetadata(
+            MediaMetadataCompat.Builder()
+                .putString(MediaMetadataCompat.METADATA_KEY_TITLE, text)
+                .build(),
+        )
     }
 
     // Stays active: voice "play X" and the car browse tree still route through the session.
@@ -866,6 +888,7 @@ class SharedMediaSessionManager(
     private fun liftBlockFromSession() {
         val session = mediaSession ?: return
         session.isActive = true
+        if (dataSource.localPlayer.value != null) waitingText = null
         currentError?.let { writeErrorToSession(it) }
             ?: lastData?.let { writePlaybackToSession(it, lastBitmap, lastMultiPlayer) }
         writeStartingToSession()
