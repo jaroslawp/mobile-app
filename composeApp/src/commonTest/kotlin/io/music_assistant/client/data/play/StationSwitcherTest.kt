@@ -32,7 +32,11 @@ class StationSwitcherTest {
     private fun station(name: String) = testRadio().copy(name = name, uri = "library://radio/$name")
 
     private fun playing(item: PlayableItem): PlayerData =
-        PlayerDataFixtures.playerData(listOf(QueueTrack("item", item, true, null, "test")).toQueue())
+        PlayerDataFixtures.playerData(
+            listOf(
+                QueueTrack("item", item, true, null, "test"),
+            ).toQueue().let { it.copy(info = it.info.copy(id = "queue")) },
+        )
 
     private fun TestScope.switcher() =
         StationSwitcher(
