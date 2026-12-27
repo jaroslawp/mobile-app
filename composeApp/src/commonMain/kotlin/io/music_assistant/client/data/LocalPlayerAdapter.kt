@@ -762,7 +762,7 @@ class LocalPlayerAdapter(
     }
 
     private fun PlayerData.withNowPlayingFallback(): PlayerData {
-        if (player.currentMedia?.title?.isNotBlank() == true) return this
+        if (player.currentMedia?.title?.isNotBlank() == true) return withQueueArtwork()
         val item = queueInfo?.currentItem ?: return this
         val track = item.track
         return copy(

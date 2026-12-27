@@ -5,9 +5,15 @@ import io.music_assistant.client.api.APICommands
 import io.music_assistant.client.api.Answer
 import io.music_assistant.client.api.ErrorMessageBus
 import io.music_assistant.client.api.Request
+import io.music_assistant.client.data.model.client.ImageInfo
+import io.music_assistant.client.data.model.client.ImageType
+import io.music_assistant.client.data.model.client.MediaType
 import io.music_assistant.client.data.model.client.Player
+import io.music_assistant.client.data.model.client.PlayerMedia
 import io.music_assistant.client.data.model.client.QueueInfo
+import io.music_assistant.client.data.model.client.QueueTrack
 import io.music_assistant.client.data.model.client.RepeatMode
+import io.music_assistant.client.data.model.client.testRadio
 import io.music_assistant.client.data.model.server.StubServiceClient
 import io.music_assistant.client.data.share.DeviceAudioSource
 import io.music_assistant.client.data.share.UnsupportedDeviceAudioShare
@@ -374,6 +380,38 @@ class LocalPlayerAdapterTest {
         answer.complete(Unit)
         val restored = await { adapter.localPlayerData.value?.queueInfo?.crossfadeEnabled?.takeUnless { it } }
         assertFalse(restored)
+    }
+
+    @Test
+    fun `a station whose stream sends no picture shows its own logo`() = runBlocking {
+        val logo = ImageInfo(ImageType.THUMB, "logo.png", true, "test", "http://server/logo.png")
+        val station = testRadio().copy(images = mapOf(ImageType.THUMB to logo))
+        val local = playing()
+        adapter.onServerQueueUpdate(
+            QueueInfo(
+                id = QUEUE_ID,
+                available = true,
+                currentIndex = 0,
+                shuffleEnabled = false,
+                repeatMode = RepeatMode.OFF,
+                autoPlayEnabled = false,
+                elapsedTime = 0.0,
+                elapsedTimeLastUpdated = null,
+                currentItem = QueueTrack("item-1", station, isPlayable = true, format = null, provider = "test"),
+                radioSource = emptyList(),
+            ),
+        )
+        val onAir = PlayerMedia(
+            title = "NOSTALGIE", artist = null, album = null, imageUrl = null, duration = null,
+            queueId = QUEUE_ID, queueItemId = "item-1", mediaType = MediaType.RADIO, uri = null,
+        )
+
+        adapter.onServerPlayerUpdate(local.copy(isPlaying = true, currentMedia = onAir))
+        assertEquals("http://server/logo.png", await { adapter.localPlayerData.value?.player?.currentMedia?.imageUrl })
+
+        // The picture of another item is not this one's.
+        adapter.onServerPlayerUpdate(local.copy(isPlaying = true, currentMedia = onAir.copy(queueItemId = "item-2")))
+        assertNull(adapter.localPlayerData.value?.player?.currentMedia?.imageUrl)
     }
 
     /** The local player plays item [currentIndex] of [itemCount], paused in the tracker at a known position. */

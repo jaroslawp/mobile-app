@@ -10,7 +10,6 @@ import io.music_assistant.client.api.Request
 import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
-import io.music_assistant.client.data.model.client.ImageType
 import io.music_assistant.client.data.model.client.PlayTarget
 import io.music_assistant.client.data.model.client.Player
 import io.music_assistant.client.data.model.client.PlayerData
@@ -29,7 +28,6 @@ import io.music_assistant.client.data.model.client.items.AppMediaItem
 import io.music_assistant.client.data.model.client.items.LongFormSeekDefaults
 import io.music_assistant.client.data.model.client.items.PlayableItem
 import io.music_assistant.client.data.model.client.items.Track
-import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.pageable
 import io.music_assistant.client.data.model.server.AI_RADIO_DOMAIN
 import io.music_assistant.client.data.model.server.AI_RADIO_QUEUE_DJ_SCOPES
@@ -1147,7 +1145,7 @@ class MainDataSource(
         // overrides last so the stale queue payload can't win. The two patches are
         // independent (currentMedia vs queue.currentItem.track.favorite), so order is free.
         return merged
-            .map { applyNowPlayingArtwork(it) }
+            .map { it.withQueueArtwork() }
             .withPlayRequestsPending(busyQueueIds, queues, playAttempts, playTargets)
             .let { list ->
                 if (favoriteOverrides.isEmpty()) {
@@ -1156,25 +1154,6 @@ class MainDataSource(
                     list.map { applyFavoriteOverride(it, favoriteOverrides) }
                 }
             }
-    }
-
-    /**
-     * Fill a null now-playing [PlayerMedia.imageUrl] from the queue's current-item track
-     * artwork. The server sometimes omits the image on the player media payload while the
-     * track still carries metadata images; without this the player cover, compact bar and
-     * media notification go blank even though the queue row shows art. No-op for the local
-     * player (its imageUrl is already set from the track in `LocalPlayerAdapter`).
-     */
-    private fun applyNowPlayingArtwork(playerData: PlayerData): PlayerData {
-        val media = playerData.player.currentMedia ?: return playerData
-        if (media.imageUrl != null) return playerData
-        val currentItem = (playerData.queue as? DataState.Data)?.data?.info?.currentItem
-            ?: return playerData
-        if (currentItem.id != media.queueItemId) return playerData // guard track transitions
-        val url = currentItem.track.image(ImageType.THUMB)?.url ?: return playerData
-        return playerData.copy(
-            player = playerData.player.copy(currentMedia = media.copy(imageUrl = url)),
-        )
     }
 
     /** Stable per-track key for [_favoriteOverrides]. */
