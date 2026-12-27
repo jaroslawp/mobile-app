@@ -41,13 +41,15 @@ import kotlin.concurrent.Volatile
  *
  * A command that starts or moves playback goes through [sendOrDrop] instead
  * and is never queued: replayed after an outage, it would move playback at a
- * moment the user no longer expects.
+ * moment the user no longer expects. [onUnreachable] hears of a drop that the connection
+ * caused, so that the user does.
  */
 internal class LocalCommandQueue(
     private val isReady: StateFlow<Boolean>,
     private val send: suspend (Request) -> Result<Answer>,
     scope: CoroutineScope,
     private val onRejected: (PlayerAction) -> Unit = {},
+    private val onUnreachable: () -> Unit = {},
     private val requestRecovery: () -> Unit,
 ) {
     private val log = Logger.withTag("Sendspin.LocalCommandQueue")
@@ -113,13 +115,16 @@ internal class LocalCommandQueue(
         } != null
         val command = requests.lastOrNull()?.command
         return when {
-            !clear -> false.also { log.i { "Dropped $command: the server is unreachable" } }
+            !clear && pauses == pausesBefore -> false.also {
+                log.i { "Dropped $command: the server is unreachable" }
+                onUnreachable()
+            }
             pauses != pausesBefore -> false.also { log.i { "Dropped $command: a later pause replaced it" } }
             else -> {
                 beforeSend()
                 requests.all { request ->
                     send(request).onFailure { log.w { "Dropped ${request.command}: ${it.message}" } }.isSuccess
-                }
+                }.also { sent -> if (!sent) onUnreachable() }
             }
         }
     }

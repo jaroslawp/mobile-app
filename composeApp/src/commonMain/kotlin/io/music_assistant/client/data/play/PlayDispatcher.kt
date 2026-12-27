@@ -189,6 +189,10 @@ class PlayDispatcher(
             targets.update { it + (queueId to PlayTarget(name)) }
             return
         }
+        if (request.name != null) {
+            targets.update { it + (queueId to PlayTarget(request.name)) }
+            return
+        }
         targets.update { it - queueId }
         val uri = request.startItem?.takeIf { "://" in it } ?: request.media.firstOrNull() ?: return
         scope.launch {
@@ -361,6 +365,7 @@ class PlayDispatcher(
 
     private fun PlayRequest.toRequest() = resumePlayerId
         ?.let { Request.Player.simpleCommand(playerId = it, command = "play") }
+        ?: queueItemId?.let { Request.Queue.playIndex(queueId = queueOrPlayerId, queueItemId = it) }
         ?: Request.Library.play(
             media = media,
             queueOrPlayerId = queueOrPlayerId,

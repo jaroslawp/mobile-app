@@ -1,6 +1,7 @@
 package io.music_assistant.client.data.model.client
 
 import io.music_assistant.client.data.model.client.items.AudioSource
+import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.ui.compose.common.DataState
 
 /** What a play request starts, and whether it was given up. */
@@ -19,6 +20,8 @@ data class PlayerData(
     val playAttempt: Int = 0,
     /** The item a play request of this app starts, once its name is known. */
     val playTarget: PlayTarget? = null,
+    /** What the sound of the local player does when "playing" or "paused" does not say it. */
+    val audioNotice: AudioNotice? = null,
 ) {
     /**
      * Something was asked for and does not sound yet. A named [playTarget] counts even while the
@@ -36,6 +39,13 @@ data class PlayerData(
 
     /** The requested item did not start: shown for a moment before anything else. */
     val isPlayFailed: Boolean get() = playTarget?.failed == true
+
+    /** [audioNotice], unless a play request has something newer to say. */
+    val shownNotice: AudioNotice?
+        get() = audioNotice.takeUnless { isPlayFailed || isConnectingToPlay }
+
+    /** Nothing sounds although something should: asked for, run out, or about to go on. */
+    val isWaitingForSound: Boolean get() = isConnectingToPlay || shownNotice?.isSilent == true
 
     val playerId = player.id
     val queueInfo = (queue as? DataState.Data)?.data?.info
@@ -84,6 +94,7 @@ data class PlayerData(
             playRequestPending = other.playRequestPending,
             playAttempt = other.playAttempt,
             playTarget = other.playTarget,
+            audioNotice = other.audioNotice,
         )
     }
 

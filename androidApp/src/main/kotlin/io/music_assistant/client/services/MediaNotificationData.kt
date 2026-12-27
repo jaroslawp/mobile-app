@@ -9,6 +9,7 @@ import io.music_assistant.client.data.model.client.items.AppMediaItem
 import io.music_assistant.client.data.model.client.items.Audiobook
 import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
+import io.music_assistant.client.data.play.AudioNotice
 
 // Elapsed time can drift up to 1s before we treat it as a real position change.
 // Lower tolerance keeps OEM surfaces that don't extrapolate (OneUI/MIUI/etc.)
@@ -61,6 +62,8 @@ data class MediaNotificationData(
     val playFailed: Boolean = false,
     // The play waits for the server to be reachable.
     val playWaiting: Boolean = false,
+    // What the sound does when "playing" or "paused" does not say it.
+    val audioNotice: AudioNotice? = null,
 ) {
     // Something to present: playback, a title, or a queue slot. Without any of them the
     // session is idle, and a host must not draw an "Unknown Track" card.
@@ -134,11 +137,12 @@ data class MediaNotificationData(
                 ?.takeIf { it.isNotBlank() },
             isSeekable = currentQueueTrack?.mediaType != MediaType.RADIO &&
                 playerData.externalSource?.canSeek != false,
-            isBuffering = playerData.isConnectingToPlay,
+            isBuffering = playerData.isWaitingForSound,
             playAttempt = playerData.playAttempt,
             playTarget = playerData.playTarget?.name,
             playFailed = playerData.isPlayFailed,
             playWaiting = playerData.isWaitingForConnection,
+            audioNotice = playerData.shownNotice,
             )
         }
 

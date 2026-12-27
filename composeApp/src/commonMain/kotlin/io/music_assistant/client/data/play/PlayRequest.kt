@@ -26,6 +26,10 @@ data class PlayRequest(
     val sort: SortOption? = null,
     /** Set for the local player's Play, which names no media: the player to resume. */
     val resumePlayerId: String? = null,
+    /** Set for a tap on a queue row, which names no media: the queue item to play. */
+    val queueItemId: String? = null,
+    /** The name to show when no media says it. */
+    val name: String? = null,
 ) {
     /** True when [media] holds an audiobook or an audiobook series (`<provider>://<media type>/<id>`). */
     val playsAudiobook: Boolean

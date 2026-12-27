@@ -165,6 +165,13 @@
   <string name="play_status_connecting">Connecting…</string>
   <string name="play_status_failed">Could not play</string>
   <string name="play_status_waiting">Waiting for connection…</string>
+  <string name="play_status_buffering">Buffering…</string>
+  <string name="play_status_connection_lost">Connection lost, reconnecting…</string>
+  <string name="play_status_resuming">Resuming…</string>
+  <string name="play_status_from_buffer">Playing · reconnecting…</string>
+  <string name="command_not_sent">No connection: the command was not sent</string>
+  <string name="voice_nothing_found">Nothing found to play</string>
+  <string name="voice_player_not_ready">The player did not start in time</string>
   <string name="play_status_retrying">Retrying %1$d/%2$d…</string>
   <string name="banner_reconnecting">Reconnecting… (attempt %1$d)</string>
   <string name="bookmark_name">Name</string>

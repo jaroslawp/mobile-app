@@ -31,6 +31,7 @@ import io.music_assistant.client.data.model.client.items.Audiobook
 import io.music_assistant.client.data.model.client.items.LongFormSeekDefaults
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.navigationChapters
+import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.ui.alphaOn
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
 import io.music_assistant.client.ui.compose.common.icons.PauseIcon
@@ -156,7 +157,7 @@ fun PlayerControls(
                     enabled = main.enabled,
                     contentDescription = stringResource(main.button.label),
                 ) { playerAction(playerData, main.action) }
-                if (playerData.playRequestPending) {
+                if (playerData.playRequestPending || playerData.isWaitingForSound) {
                     CircularProgressIndicator(
                         modifier = Modifier.size(mainButtonSize),
                         color = tint,
@@ -333,7 +334,9 @@ internal class MainTransport(val button: MainButton, val action: PlayerAction, v
 internal fun PlayerData.mainTransport(): MainTransport {
     // The main button does not read skipForwardEnabled, the only value that the flag changes.
     val transport = transportState(chapterProgressEnabled = false)
-    val pending = pendingPlay && !player.isPlaying
+    // Playback goes on by itself after an interruption, so the button offers to cancel that.
+    val goesOn = shownNotice == AudioNotice.CONNECTION_LOST || shownNotice == AudioNotice.RESUMING
+    val pending = (pendingPlay || goesOn) && !player.isPlaying
     return MainTransport(
         button = when {
             transport.showStop -> MainButton.STOP

@@ -82,6 +82,7 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.progressChapters
 import io.music_assistant.client.data.model.client.qualityTier
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
+import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.imageloader.rememberArtworkRequest
 import io.music_assistant.client.settings.TimelineEndLabel
@@ -111,8 +112,12 @@ import musicassistantclient.composeapp.generated.resources.cd_lyrics
 import musicassistantclient.composeapp.generated.resources.cd_playing
 import musicassistantclient.composeapp.generated.resources.cd_transcript
 import musicassistantclient.composeapp.generated.resources.chapter_progress
+import musicassistantclient.composeapp.generated.resources.play_status_buffering
 import musicassistantclient.composeapp.generated.resources.play_status_connecting
+import musicassistantclient.composeapp.generated.resources.play_status_connection_lost
 import musicassistantclient.composeapp.generated.resources.play_status_failed
+import musicassistantclient.composeapp.generated.resources.play_status_from_buffer
+import musicassistantclient.composeapp.generated.resources.play_status_resuming
 import musicassistantclient.composeapp.generated.resources.play_status_retrying
 import musicassistantclient.composeapp.generated.resources.play_status_waiting
 import musicassistantclient.composeapp.generated.resources.player_needs_setup
@@ -123,6 +128,7 @@ import musicassistantclient.composeapp.generated.resources.players_nothing
 import musicassistantclient.composeapp.generated.resources.queue_cannot_play
 import musicassistantclient.composeapp.generated.resources.timeline_show_duration
 import musicassistantclient.composeapp.generated.resources.timeline_show_time_left
+import org.jetbrains.compose.resources.StringResource
 import org.jetbrains.compose.resources.stringResource
 import org.jetbrains.compose.resources.vectorResource
 import kotlin.time.DurationUnit
@@ -214,7 +220,7 @@ fun CompactPlayerItem(
 
             // Track info
             val poweredOff = item.player.isPoweredOff
-            val connecting = item.isConnectingToPlay || item.isPlayFailed
+            val connecting = item.isWaitingForSound || item.isPlayFailed
             val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
                 ?.let { it to it }
                 ?: trackNameAndContentDescription(currentMedia?.title)
@@ -243,8 +249,8 @@ fun CompactPlayerItem(
                     overflow = TextOverflow.Ellipsis,
                 )
                 // Powered off: no subtitle line.
-                if (!poweredOff && item.playTarget == null) {
-                    (chapterName ?: currentMedia?.subtitle)?.let {
+                if (!poweredOff && item.playTarget == null && item.shownNotice?.isSilent != true) {
+                    (item.fromBufferLabel() ?: chapterName ?: currentMedia?.subtitle)?.let {
                         Text(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -429,7 +435,7 @@ fun FullPlayerItem(
 
         // Track info
         val poweredOff = item.player.isPoweredOff
-        val connecting = item.isConnectingToPlay || item.isPlayFailed
+        val connecting = item.isWaitingForSound || item.isPlayFailed
         val (trackName, trackContentDescription) = (item.player.dormantLabel() ?: item.connectingLabel().takeIf { connecting })
             ?.let { it to it }
             // An input of the device, such as a TV input, can report no title: name the source.
@@ -534,8 +540,8 @@ fun FullPlayerItem(
                     // RenderThread's native stack (SIGSEGV in HWUI prepareTree) — no-subtitle radios
                     // hit this. The empty Text still reserves one line; it just doesn't scroll.
                     // Chapter mode uses the active chapter name as the subtitle.
-                    val subtitle = (currentChapter?.displayName ?: currentMedia?.subtitle)
-                        .takeIf { item.playTarget == null }
+                    val subtitle = (item.fromBufferLabel() ?: currentChapter?.displayName ?: currentMedia?.subtitle)
+                        .takeIf { item.playTarget == null && item.shownNotice?.isSilent != true }
                     Text(
                         modifier = Modifier.fillMaxWidth()
                             .then(onSubtitleClick?.let { Modifier.clickable(onClick = it) } ?: Modifier)
@@ -975,6 +981,10 @@ object FullPlayerSemantics {
  */
 @Composable
 private fun PlayerData.connectingLabel(): String {
+    shownNotice?.takeIf { it.isSilent }?.let { notice ->
+        val text = stringResource(notice.label)
+        return player.currentMedia?.title?.takeIf { it.isNotBlank() }?.let { "$text $it" } ?: text
+    }
     val status = if (isPlayFailed) {
         stringResource(Res.string.play_status_failed)
     } else if (isWaitingForConnection) {
@@ -1080,3 +1090,16 @@ private fun Color.contrastingContent(): Color =
     if (luminance() > LIGHT_BACKGROUND_LUMINANCE) Color.Black else Color.White
 
 private const val LIGHT_BACKGROUND_LUMINANCE = 0.5f
+
+/** The line below the title while the audio received before the connection dropped still plays. */
+@Composable
+private fun PlayerData.fromBufferLabel(): String? =
+    shownNotice?.takeUnless { it.isSilent }?.let { stringResource(it.label) }
+
+private val AudioNotice.label: StringResource
+    get() = when (this) {
+        AudioNotice.BUFFERING -> Res.string.play_status_buffering
+        AudioNotice.CONNECTION_LOST -> Res.string.play_status_connection_lost
+        AudioNotice.RESUMING -> Res.string.play_status_resuming
+        AudioNotice.PLAYING_FROM_BUFFER -> Res.string.play_status_from_buffer
+    }
