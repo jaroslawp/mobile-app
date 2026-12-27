@@ -29,6 +29,12 @@ import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.TimeSource
 
 /**
+ * How long an outage may last for playback to go on by itself after it: a long drive without
+ * coverage, but not the next morning.
+ */
+const val OUTAGE_PATIENCE_MS = 30 * 60_000L
+
+/**
  * The single sender of everything that starts playback: `player_queues/play_media` of every
  * surface (screens, Android Auto, CarPlay) and the local player's Play.
  *
@@ -51,7 +57,8 @@ class PlayDispatcher(
     private val resolveName: suspend (uri: String) -> String? = { null },
     private val isReady: StateFlow<Boolean> = MutableStateFlow(true),
     private val requestRecovery: () -> Unit = {},
-    private val startedAfterAll: suspend (queueId: String, uri: String?, plain: Boolean) -> Boolean = { _, _, _ -> false },
+    private val startedAfterAll: suspend (queueId: String, uri: String?, plain: Boolean) -> Boolean =
+        { _, _, _ -> false },
     private val pauseAgain: (queueId: String) -> Unit = {},
     private val beforeResume: suspend (queueId: String) -> Unit = {},
     private val timeSource: TimeSource = TimeSource.Monotonic,
@@ -384,10 +391,12 @@ class PlayDispatcher(
         const val ANSWER_TIMEOUT_MS = 45_000L
 
         /** A plain Play is worth waiting for: a drive through a gap in coverage takes a while. */
-        const val READY_WAIT_MS = 300_000L
+        const val READY_WAIT_MS = OUTAGE_PATIENCE_MS
         const val MAX_ATTEMPTS = 2
         const val QUICK_REFUSAL_MS = 15_000L
-        const val MAX_OUTAGES = 3
+
+        /** On the move the connection comes and goes many times before it holds. */
+        const val MAX_OUTAGES = 20
         const val OUTAGE_RETRY_PAUSE_MS = 3_000L
         const val MAX_UNAVAILABLE = 10
         const val REFUSAL_RETRY_PAUSE_MS = 2_000L

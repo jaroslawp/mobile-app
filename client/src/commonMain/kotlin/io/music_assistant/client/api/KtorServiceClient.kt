@@ -48,6 +48,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -194,6 +195,12 @@ class KtorServiceClient(
 
     private val _externalConsumerActive = MutableStateFlow(false)
     override val externalConsumerActive = _externalConsumerActive.asStateFlow()
+
+    private val playbackActive = MutableStateFlow(false)
+
+    /** Somebody waits for the connection: a car shows the app, or the local player plays or was cut off. */
+    private val watched = combine(_externalConsumerActive, playbackActive) { car, playback -> car || playback }
+        .stateIn(this, SharingStarted.Eagerly, false)
 
     private val _eventsFlow = MutableSharedFlow<Event<out Any>>(extraBufferCapacity = 10)
     override val events: Flow<Event<out Any>> = _eventsFlow.asSharedFlow()
@@ -360,12 +367,18 @@ class KtorServiceClient(
      * server starts on the local player while the session is torn down in the background
      * brings it back, like a car host does: the app must show what the phone plays.
      */
-    override fun onPlaybackActive() = dispatch(SessionEvent.PlaybackActive)
+    override fun onPlaybackActive() {
+        playbackActive.value = true
+        dispatch(SessionEvent.PlaybackActive)
+    }
 
     /**
      * Called when neither holds any more.
      */
-    override fun onPlaybackInactive() = dispatch(SessionEvent.PlaybackInactive)
+    override fun onPlaybackInactive() {
+        playbackActive.value = false
+        dispatch(SessionEvent.PlaybackInactive)
+    }
 
     override fun forceDisconnect(reason: Exception) {
         launch { dispatch(SessionEvent.Disconnect(SessionState.Disconnected.Error(reason))) }
@@ -496,7 +509,7 @@ class KtorServiceClient(
                 connectionInfoProvider = { target.connectionInfo },
                 parentScope = this,
                 networkAvailable = networkAvailable,
-                persistent = externalConsumerActive,
+                persistent = watched,
                 retryInitialFailure = open.resume,
                 onStateChange = { onTransportStateChange(open.gen) },
             )
@@ -507,7 +520,7 @@ class KtorServiceClient(
                 remoteId = target.remoteId,
                 parentScope = this,
                 networkAvailable = networkAvailable,
-                persistent = externalConsumerActive,
+                persistent = watched,
                 retryInitialFailure = open.resume,
                 onStateChange = { onTransportStateChange(open.gen) },
             )

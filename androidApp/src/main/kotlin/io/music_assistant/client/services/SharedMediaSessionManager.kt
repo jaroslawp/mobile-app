@@ -39,6 +39,7 @@ import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
 import io.music_assistant.client.data.play.AudioNotice
+import io.music_assistant.client.data.play.OUTAGE_PATIENCE_MS
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.withPresentationChapter
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
@@ -117,7 +118,7 @@ internal const val SESSION_BLOCK_DEBOUNCE_MS = 1500L
 internal const val TRANSIENT_ERROR_MS = 8_000L
 
 /** As long as a plain Play waits for the server. */
-internal const val HELD_PLAY_WAIT_MS = 300_000L
+internal const val HELD_PLAY_WAIT_MS = OUTAGE_PATIENCE_MS
 
 /**
  * Stable numeric id for a queue slot, used both as each [MediaSessionCompat.QueueItem]'s id

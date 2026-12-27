@@ -98,6 +98,9 @@ internal data class Lifecycle(
     val gen: Int = 0,
 )
 
+/** The generation of the first connection of the process. */
+internal const val FIRST_GEN = 1
+
 /** The impure inputs, read once for each dispatch. */
 internal data class Env(
     val isOnline: Boolean,
@@ -421,12 +424,14 @@ private class Transition(
     }
 
     /**
-     * A car shows the app, and the driver cannot press "connect" there: a server that worked before is
-     * tried again, also when the first connection fails. True when a new attempt has started.
+     * A server that worked before is tried again when the first connection fails, in two cases: a car
+     * shows the app, where the driver cannot press "connect", and the start of the app, where a
+     * network that is not up yet must not end on the settings screen. True when a new attempt has started.
      */
     private fun keepTrying(target: SessionTarget?): Boolean {
-        if (!lifecycle.externalConsumer || target == null || target != env.lastHistory?.target()) return false
-        log("Connect failed while a car shows the app: trying again")
+        val wanted = lifecycle.externalConsumer || lifecycle.gen == FIRST_GEN
+        if (!wanted || target == null || target != env.lastHistory?.target()) return false
+        log("Connect to the known server failed: trying again")
         start(target, resume = true)
         return true
     }

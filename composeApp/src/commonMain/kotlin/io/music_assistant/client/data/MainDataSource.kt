@@ -64,6 +64,7 @@ import io.music_assistant.client.data.model.server.supportsPlaylistAccess
 import io.music_assistant.client.data.model.server.supportsSearchSources
 import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.AudioNoticeInput
+import io.music_assistant.client.data.play.OUTAGE_PATIENCE_MS
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayRequest
 import io.music_assistant.client.data.play.settled
@@ -86,6 +87,7 @@ import io.music_assistant.client.utils.HasConnectionData
 import io.music_assistant.client.utils.SessionOrigin
 import io.music_assistant.client.utils.SessionState
 import io.music_assistant.client.utils.currentTimeMillis
+import io.music_assistant.client.utils.monotonicMs
 import io.music_assistant.client.utils.origin
 import io.music_assistant.client.utils.resultAs
 import io.music_assistant.client.utils.resultAsEach
@@ -720,6 +722,7 @@ class MainDataSource(
             var wantPlaying = false
             var wasReady = false
             var pauses = localPlayerController.intendedPauses
+            var lostAt = 0L
             combine(
                 apiClient.sessionState
                     .map { (it as? SessionState.Connected)?.dataConnectionState is DataConnectionState.Authenticated }
@@ -730,6 +733,12 @@ class MainDataSource(
                     wantPlaying = false
                     // A pause pressed during the outage is meant as well.
                     if (pauses != localPlayerController.intendedPauses) {
+                        wasReady = true
+                        return@collect
+                    }
+                    // Music that starts by itself hours later surprises: stay paused.
+                    if (monotonicMs() - lostAt > OUTAGE_PATIENCE_MS) {
+                        localPlayerController.endInterruption()
                         wasReady = true
                         return@collect
                     }
@@ -744,6 +753,8 @@ class MainDataSource(
                 } else if (ready) {
                     wantPlaying = local != null && (local.player.isPlaying || local.pendingPlay)
                     pauses = localPlayerController.intendedPauses
+                } else if (wasReady) {
+                    lostAt = monotonicMs()
                 }
                 wasReady = ready
             }

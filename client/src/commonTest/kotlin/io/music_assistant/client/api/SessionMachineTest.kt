@@ -270,6 +270,23 @@ class SessionMachineTest {
     }
 
     @Test
+    fun aFailedFirstConnectAtTheStartOfTheAppIsTriedAgain() {
+        val known = env(lastHistory = ConnectionHistoryEntry(type = ConnectionType.WEBRTC, remoteId = remoteId.rawId))
+        fun fail(gen: Int, env: Env) = step(
+            SessionState.Connecting,
+            SessionEvent.Transport(gen, webrtc, TransportState.Failed(Exception("no route"))),
+            Lifecycle(gen = gen),
+            env,
+        )
+
+        assertEquals(startEffects(webrtc, resume = true, gen = FIRST_GEN + 1), fail(FIRST_GEN, known).actions)
+        // Later the user connects by hand and sees the error, and so does a new address.
+        listOf(fail(GEN, known), fail(FIRST_GEN, env())).forEach { result ->
+            assertIs<SessionState.Disconnected.Error>(assertIs<Effect.Publish>(result.actions[0]).state)
+        }
+    }
+
+    @Test
     fun aCarThatConnectsAfterTheErrorStartsANewTry() {
         val known = env(lastHistory = ConnectionHistoryEntry(type = ConnectionType.WEBRTC, remoteId = remoteId.rawId))
         val result = step(SessionState.Disconnected.Error(null), SessionEvent.ExternalConsumerActive, env = known)
