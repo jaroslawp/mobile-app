@@ -36,6 +36,19 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
 - Cut the network of the app only: `adb shell cmd connectivity set-chain3-enabled true`, then
   `set-package-networking-enabled false <app id>`; undo both afterwards.
 
+## Tested later on 2026-12-27 (phone and Desktop Head Unit, small card and full player)
+
+- Radio, 3.5 min without a network: "Reconnecting…" throughout, playing again by itself 20 s after the network
+  returned. 60 s: 12 s. Not tried: the full 30 min limit for resuming.
+- Play pressed without a network: starts by itself 10 s after the network returned.
+- App started without a network: says so, and the open lists load by themselves later.
+- A station that sends no sound, while another one plays: "Connecting…", "Retrying…" (three tries), "Could not
+  play" for 8 s, then the old title. The old station plays on.
+- Not seen on a device: the move to the network Android has switched to (unit tests only; not done on iOS).
+- Known gap: a Next pressed in the first seconds of an outage, before the loss is noticed, is lost.
+- With the map on the full screen, Android Auto's bar shows the text for some seconds only, then the buttons.
+- Android Auto shows BUFFERING as STOPPED in its own messages.
+
 ## Keeping up to date
 
 New work that could go upstream goes to `reconnect`; cherry-pick it onto `local-patches`.
