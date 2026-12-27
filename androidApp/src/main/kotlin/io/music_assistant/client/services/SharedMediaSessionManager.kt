@@ -40,7 +40,6 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
 import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.OUTAGE_PATIENCE_MS
-import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.withPresentationChapter
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
 import io.music_assistant.client.ui.compose.home.QueueDisplayRow
@@ -805,7 +804,7 @@ class SharedMediaSessionManager(
         data.audioNotice == AudioNotice.CONNECTION_LOST -> strings?.connectionLost
         data.audioNotice == AudioNotice.RESUMING -> strings?.resuming
         data.playWaiting -> strings?.waiting
-        data.playAttempt > 1 -> strings?.retrying(data.playAttempt, PlayDispatcher.MAX_ATTEMPTS)
+        data.playAttempt > 1 -> strings?.retrying
         else -> strings?.connecting
     }
 
