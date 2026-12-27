@@ -56,7 +56,7 @@ const val OFFLINE_PROBE_INTERVAL_MS = 60_000L
  * timed delays. When the network comes back a short grace period (500 ms) is added
  * to let DNS stabilise through a newly‑established route (e.g. WireGuard tunnel).
  *
- * While [persistent] is true (a car shows the app) the loop never gives up and waits at most
+ * While [persistent] is true (a car shows the app, or music was cut off) the loop never gives up and waits at most
  * [PERSISTENT_BACKOFF_CAP_MS]: a phone that changes networks for minutes must not sit out a long delay
  * once the network is stable. A wait that is running is cut short when it turns true.
  *
