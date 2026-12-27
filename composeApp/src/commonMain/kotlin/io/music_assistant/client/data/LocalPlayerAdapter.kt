@@ -250,6 +250,8 @@ class LocalPlayerAdapter(
         launch { player.events.collect(::onPlayerEvent) }
         // A long background leaves the link in a long backoff or silently dead; check it at once.
         launch { apiClient.foregroundEvents.collect { player.checkConnection() } }
+        // The audio link retries on its own timer. With the server reachable again it must not wait that out.
+        launch { apiClient.isReadyForCommands.collect { ready -> if (ready) player.checkConnection() } }
         val formatAtStart = settings.sendspinPlayerSettings.value.streamFormat()
         launch { restartStreamOnFormatChange(formatAtStart) }
         // A connection proves the peer again, so a later lost channel may rebuild it.
