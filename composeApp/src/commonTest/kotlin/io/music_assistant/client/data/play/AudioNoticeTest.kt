@@ -1,5 +1,6 @@
 package io.music_assistant.client.data.play
 
+import io.music_assistant.client.api.ConnectionInfo
 import io.music_assistant.client.utils.SessionState
 import io.music_assistant.sendspin.api.AudioPhase
 import io.music_assistant.sendspin.api.AudioStatus
@@ -39,6 +40,14 @@ class AudioNoticeTest {
     fun aPausedPlayerNeedsNoNotice() {
         assertNull(notice(up(AudioStatus.IDLE), isPlaying = false))
         assertNull(notice(down(AudioStatus.IDLE), isPlaying = false, ready = false))
+    }
+
+    @Test
+    fun aPausedPlayerSaysThatItsConnectionIsDown() {
+        val session = SessionState.Reconnecting.Direct(1, ConnectionInfo("host", 8095, false))
+        val link = down(AudioStatus.IDLE)
+        assertEquals(AudioNotice.PAUSED_OFFLINE, notice(link, isPlaying = false, ready = false, session = session))
+        assertEquals(false, AudioNotice.PAUSED_OFFLINE.isSilent)
     }
 
     @Test

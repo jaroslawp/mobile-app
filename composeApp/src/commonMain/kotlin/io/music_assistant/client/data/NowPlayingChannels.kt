@@ -12,7 +12,6 @@ import io.music_assistant.client.data.model.client.items.canBeFavorited
 import io.music_assistant.client.data.model.client.items.image
 import io.music_assistant.client.data.model.client.items.isLongFormSpokenContent
 import io.music_assistant.client.data.model.client.navigationChapters
-import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.label
 import io.music_assistant.client.utils.monotonicMs
@@ -172,12 +171,12 @@ internal fun buildNowPlayingTrack(
 
 /**
  * The system screens have no line for a status, so it takes the place of the title, and the name
- * of what it is about moves below it, as in the Android session. Audio from the buffer still
- * sounds, so that status only takes the line below.
+ * of what it is about moves below it, as in the Android session. A notice that is not
+ * about silence only takes the line below.
  */
 private fun NowPlayingTrack.withStatus(status: String?, playerData: PlayerData): NowPlayingTrack = when {
     status == null -> this
-    playerData.shownNotice == AudioNotice.PLAYING_FROM_BUFFER -> copy(artist = status)
+    playerData.shownNotice?.isSilent == false -> copy(artist = status)
     else -> copy(title = status, artist = playerData.playTarget?.name?.takeIf { it.isNotBlank() } ?: title)
 }
 
