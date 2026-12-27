@@ -66,13 +66,19 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.media_error_local_player_off
+import musicassistantclient.composeapp.generated.resources.play_status_connecting
 import org.jetbrains.compose.resources.getString
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.time.Duration.Companion.milliseconds
+
+/** How long a list may load from the cache while offline, before it says that it waits. */
+private const val OFFLINE_LIST_WAIT_MS = 1_500L
 
 // Unified tag for all Android Auto logs (browse / voice / playback). Filter
 // logcat with `AndroidAuto:V *:S` to see the full pipeline. Shared across the
@@ -124,11 +130,18 @@ class AutoLibrary(
     private var localPlayerOffLabel: String = "Local player is not enabled"
 
     @Volatile
+    private var waitingLabel: String = "Connecting…"
+
+    /** Lists that the car asked for while the server could not be reached. */
+    private val unanswered = MutableStateFlow(emptySet<String>())
+
+    @Volatile
     private var episodeNumbers: EpisodeNumberFormat = EpisodeNumberFormat.SOURCE
 
     init {
         scope.launch {
             localPlayerOffLabel = getString(Res.string.media_error_local_player_off)
+            waitingLabel = getString(Res.string.play_status_connecting)
             episodeNumbers = EpisodeNumberFormat.load()
         }
         scope.launch {
@@ -174,8 +187,8 @@ class AutoLibrary(
         when {
             id == MediaIds.ROOT -> result.sendResult(rootChildren())
             id == MediaIds.TAB_AI_RADIO -> handleAiRadioStations(result)
-            id == MediaIds.TAB_HOME -> handleHome(result) { folders -> folders.map(::homeRowItem) }
-            MediaIds.isHomeRowId(id) -> handleHome(result) { folders ->
+            id == MediaIds.TAB_HOME -> handleHome(id, result) { folders -> folders.map(::homeRowItem) }
+            MediaIds.isHomeRowId(id) -> handleHome(id, result) { folders ->
                 folders.firstOrNull { MediaIds.homeRowIdOf(it) == id }?.let(::homeRowChildren)
             }
             MediaIds.parseLetterFolderId(id) != null -> handleLetterFolder(id, result)
@@ -190,6 +203,44 @@ class AutoLibrary(
         letterFolders.clear()
         homeFolders = null
     }
+
+    /** The lists to load again now that the server answers. */
+    fun takeUnanswered(): Set<String> = unanswered.getAndUpdate { emptySet() }
+
+    /**
+     * Sends the list [id] that [load] gives. Without a connection an empty list would look like an
+     * empty library: a row says that the app connects, and [takeUnanswered] brings the list.
+     */
+    private suspend fun MediaBrowserServiceCompat.Result<List<MediaItem>>.sendLoaded(
+        id: String,
+        load: suspend () -> List<MediaItem>?,
+    ) {
+        // Offline a cached list comes at once, and the request asks for the connection back.
+        val offline = !apiClient.isReadyForCommands.value
+        val early = if (offline) withTimeoutOrNull(OFFLINE_LIST_WAIT_MS) { load() } else null
+        // Connected during the wait: the cancelled request goes out again.
+        val items = early ?: if (apiClient.isReadyForCommands.value) load() else null
+        if (items == null && !apiClient.isReadyForCommands.value) {
+            unanswered.update { it + id }
+            sendResult(listOf(waitingItem()))
+            // Connected meanwhile: the notification for this list may be over already.
+            if (apiClient.isReadyForCommands.value) onListReady(id)
+        } else {
+            sendResult(items)
+        }
+    }
+
+    /** Asks the car to load the list again. Set by the service. */
+    var onListReady: (id: String) -> Unit = {}
+
+    private fun waitingItem(): MediaItem = MediaItem(
+        MediaDescriptionCompat.Builder()
+            .setMediaId(MediaIds.WAITING)
+            .setTitle(waitingLabel)
+            .setIconUri(defaultIconUri)
+            .build(),
+        0,
+    )
 
     // Neither browsable nor playable: the host draws it as an inert row.
     private fun localPlayerOffItem(): MediaItem = MediaItem(
@@ -271,14 +322,17 @@ class AutoLibrary(
      * fetch sends null.
      */
     private fun handleHome(
+        id: String,
         result: MediaBrowserServiceCompat.Result<List<MediaItem>>,
         render: (List<RecommendationFolder>) -> List<MediaItem>?,
     ) {
         result.detach()
         scope.launch {
-            val folders = loadHomeFolders()
-                ?.let { visibleHomeFolders(it, mainDataSource.userPreferences.discoverRows.value) }
-            result.sendResult(folders?.let(render))
+            result.sendLoaded(id) {
+                loadHomeFolders()
+                    ?.let { visibleHomeFolders(it, mainDataSource.userPreferences.discoverRows.value) }
+                    ?.let(render)
+            }
         }
     }
 
@@ -332,15 +386,16 @@ class AutoLibrary(
         // Favorites browsable header.
         result.detach()
         scope.launch {
-            val items = cachedOrFetch(tabId) {
-                val sorted = loadTabItems(
-                    MediaType.RADIO,
-                    SortOption(SortField.LAST_PLAYED, descending = true),
-                    favoritesOnly = false,
-                ) ?: return@cachedOrFetch null
-                listOf(subListBrowsable(MediaType.RADIO, AutoSubList.FAVORITES)) + sorted
+            result.sendLoaded(tabId) {
+                cachedOrFetch(tabId) {
+                    val sorted = loadTabItems(
+                        MediaType.RADIO,
+                        SortOption(SortField.LAST_PLAYED, descending = true),
+                        favoritesOnly = false,
+                    ) ?: return@cachedOrFetch null
+                    listOf(subListBrowsable(MediaType.RADIO, AutoSubList.FAVORITES)) + sorted
+                }?.withinBinderBudget()
             }
-            result.sendResult(items?.withinBinderBudget())
         }
     }
 
@@ -358,14 +413,13 @@ class AutoLibrary(
         }
         result.detach()
         scope.launch {
-            if (key in LETTERED_SUB_LISTS) {
-                result.sendResult(letteredChildren(id, mediaType, spec))
-                return@launch
+            result.sendLoaded(id) {
+                if (key in LETTERED_SUB_LISTS) {
+                    letteredChildren(id, mediaType, spec)
+                } else {
+                    cachedOrFetch(id) { loadTabItems(mediaType, spec.sort, spec.favoritesOnly) }?.withinBinderBudget()
+                }
             }
-            val items = cachedOrFetch(id) {
-                loadTabItems(mediaType, spec.sort, spec.favoritesOnly)
-            }
-            result.sendResult(items?.withinBinderBudget())
         }
     }
 
@@ -398,11 +452,11 @@ class AutoLibrary(
         }
         result.detach()
         scope.launch {
-            val folders = loadLetterFolders(MediaIds.subListIdOf(ref.mediaType, ref.subList), ref.mediaType, spec)
-            // A letter that is gone after a refetch is an empty folder, not an error.
-            result.sendResult(
-                folders?.let { all -> all.firstOrNull { it.key == ref.letter }?.items.orEmpty().withinBinderBudget() },
-            )
+            result.sendLoaded(id) {
+                // A letter that is gone after a refetch is an empty folder, not an error.
+                loadLetterFolders(MediaIds.subListIdOf(ref.mediaType, ref.subList), ref.mediaType, spec)
+                    ?.let { all -> all.firstOrNull { it.key == ref.letter }?.items.orEmpty().withinBinderBudget() }
+            }
         }
     }
 
@@ -488,12 +542,12 @@ class AutoLibrary(
         }
         result.detach()
         scope.launch {
-            val items = loadSubItems(context, parent, SortConfig.defaultFor(context)) ?: run {
-                result.sendResult(null)
-                return@launch
+            result.sendLoaded(id) {
+                loadSubItems(context, parent, SortConfig.defaultFor(context))?.let { items ->
+                    val actions = parent.type.toItemKind()?.let { actionsForItem(id, it) }.orEmpty()
+                    (actions + items).withinBinderBudget()
+                }
             }
-            val actions = parent.type.toItemKind()?.let { actionsForItem(id, it) }.orEmpty()
-            result.sendResult((actions + items).withinBinderBudget())
         }
     }
 
@@ -1111,6 +1165,7 @@ internal object MediaIds {
 
     // Inert row shown at the root while the local player is disabled.
     const val LOCAL_PLAYER_OFF = "auto_lib_local_player_off"
+    const val WAITING = "auto_lib_waiting"
     const val TAB_ARTISTS = "auto_lib_artists"
     const val TAB_ALBUMS = "auto_lib_albums"
     const val TAB_PLAYLISTS = "auto_lib_playlists"

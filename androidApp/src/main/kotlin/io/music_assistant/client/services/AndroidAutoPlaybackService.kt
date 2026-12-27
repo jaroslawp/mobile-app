@@ -37,6 +37,7 @@ import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.command_not_sent
 import musicassistantclient.composeapp.generated.resources.media_error_connection_lost
 import musicassistantclient.composeapp.generated.resources.media_error_reconnecting
+import musicassistantclient.composeapp.generated.resources.play_status_connecting
 import musicassistantclient.composeapp.generated.resources.voice_nothing_found
 import musicassistantclient.composeapp.generated.resources.voice_player_not_ready
 import org.jetbrains.compose.resources.getString
@@ -66,6 +67,7 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
         androidAutoLog.i { "onCreate — acquiring shared session" }
         sessionToken = sharedSession.acquire()
         defaultIconUri = R.drawable.baseline_library_music_24.toUri(this)
+        library.onListReady = ::notifyChildrenChanged
         observeCarTabsConfig()
         observeHomeRowsConfig()
         observeLocalPlayerEnabled()
@@ -102,7 +104,8 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
             settingsRepository.sendspinEnabled
                 .drop(1)
                 .distinctUntilChanged()
-                .collect {
+                .collect { enabled ->
+                    if (!enabled) sharedSession.setWaitingText(null)
                     library.invalidateCache()
                     notifyBrowseTreeChanged()
                 }
@@ -272,6 +275,7 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
     private fun observeSessionState() {
         scope.launch {
             var wasAuthenticated = false
+            var everAuthenticated = false
             // An error empties the card and disables its buttons. While the local player has
             // something loaded, it says itself that the connection is down, and Play still works.
             val playerSpeaks = dataSource.localPlayer
@@ -287,24 +291,19 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
                             if (!wasAuthenticated) {
                                 sharedSession.clearErrorState()
                                 wasAuthenticated = true
+                                everAuthenticated = true
                                 // Drop stale cached lists from a prior server session before
                                 // AA re-pulls. One-shot, not cyclic.
                                 library.invalidateCache()
                                 notifyBrowseTreeChanged()
+                                library.takeUnanswered().forEach(::notifyChildrenChanged)
                             }
                         }
                     }
 
                     is SessionState.Reconnecting -> {
                         wasAuthenticated = false
-                        if (speaks) {
-                            sharedSession.clearErrorState()
-                        } else {
-                            sharedSession.setErrorState(
-                                PlaybackStateCompat.ERROR_CODE_APP_ERROR,
-                                getString(Res.string.media_error_reconnecting),
-                            )
-                        }
+                        showConnecting(speaks, everAuthenticated)
                     }
 
                     is SessionState.Disconnected.Error -> {
@@ -317,11 +316,32 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
 
                     is SessionState.Disconnected -> {
                         wasAuthenticated = false
+                        sharedSession.setWaitingText(null)
                     }
 
-                    is SessionState.Connecting -> {}
+                    is SessionState.Connecting -> {
+                        wasAuthenticated = false
+                        showConnecting(speaks, everAuthenticated)
+                    }
                 }
             }
+        }
+    }
+
+    /** Says that the connection is being made, unless the loaded item [speaks] for itself. */
+    private suspend fun showConnecting(speaks: Boolean, connectedBefore: Boolean) {
+        if (speaks) {
+            sharedSession.clearErrorState()
+            return
+        }
+        val text = getString(
+            if (connectedBefore) Res.string.media_error_reconnecting else Res.string.play_status_connecting,
+        )
+        if (localPlayer.value == null) {
+            // Nothing to show an error on yet: the empty card says it.
+            sharedSession.setWaitingText(text.takeIf { settingsRepository.sendspinEnabled.value })
+        } else {
+            sharedSession.setErrorState(PlaybackStateCompat.ERROR_CODE_APP_ERROR, text)
         }
     }
 

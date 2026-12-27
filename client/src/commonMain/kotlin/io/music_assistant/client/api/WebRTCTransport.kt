@@ -141,6 +141,8 @@ class WebRTCTransport(
     /** Outlives the transport: it runs the teardown that [close] must not cancel. */
     private val parentScope: CoroutineScope,
     private val networkAvailable: StateFlow<Boolean>? = null,
+    /** See [runReconnectionLoop]. */
+    private val persistent: StateFlow<Boolean>? = null,
     private val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECT_ATTEMPTS,
     /** A resumed session retries a failed first attempt, like a dropped connection. */
     private val retryInitialFailure: Boolean = false,
@@ -409,6 +411,7 @@ class WebRTCTransport(
         val reconnected = runReconnectionLoop(
             maxAttempts = maxReconnectAttempts,
             networkAvailable = networkAvailable,
+            persistent = persistent,
             onAttemptStarting = { _state.value = TransportState.Reconnecting(it) },
             tryConnect = { attempt ->
                 logger.i { "WebRTC reconnect attempt $attempt/$maxReconnectAttempts" }

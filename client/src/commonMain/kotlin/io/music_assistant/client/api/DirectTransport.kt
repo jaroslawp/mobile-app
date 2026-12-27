@@ -27,6 +27,8 @@ class DirectTransport(
     private val connectionInfoProvider: () -> ConnectionInfo,
     parentScope: CoroutineScope,
     private val networkAvailable: StateFlow<Boolean>? = null,
+    /** See [runReconnectionLoop]. */
+    private val persistent: StateFlow<Boolean>? = null,
     /** A resumed session retries a failed first attempt, like a dropped connection. */
     private val retryInitialFailure: Boolean = false,
     /** Runs on each state write, on the writing thread. See [TransportStateFlow]. */
@@ -119,6 +121,7 @@ class DirectTransport(
             val reconnected = runReconnectionLoop(
                 maxAttempts = DEFAULT_MAX_RECONNECT_ATTEMPTS,
                 networkAvailable = networkAvailable,
+                persistent = persistent,
                 onAttemptStarting = { _state.value = TransportState.Reconnecting(it) },
                 tryConnect = { attempt ->
                     var connectedThisAttempt = false

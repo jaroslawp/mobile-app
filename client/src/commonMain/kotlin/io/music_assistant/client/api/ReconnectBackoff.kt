@@ -41,6 +41,9 @@ fun reconnectBackoffMs(attempt: Int): Long = when (attempt) {
  */
 const val DEFAULT_MAX_RECONNECT_ATTEMPTS = 20
 
+/** The longest wait between attempts while somebody watches, for example in the car. */
+const val PERSISTENT_BACKOFF_CAP_MS = 10_000L
+
 /** How long the loop trusts an offline report before it tries a connect anyway. */
 const val OFFLINE_PROBE_INTERVAL_MS = 60_000L
 
@@ -53,6 +56,10 @@ const val OFFLINE_PROBE_INTERVAL_MS = 60_000L
  * timed delays. When the network comes back a short grace period (500 ms) is added
  * to let DNS stabilise through a newly‑established route (e.g. WireGuard tunnel).
  *
+ * While [persistent] is true (a car shows the app) the loop never gives up and waits at most
+ * [PERSISTENT_BACKOFF_CAP_MS]: a phone that changes networks for minutes must not sit out a long delay
+ * once the network is stable. A wait that is running is cut short when it turns true.
+ *
  * [onAttemptStarting] runs before the wait for each attempt, so the caller reports
  * the outage while the loop waits for the backoff or for the network.
  *
@@ -60,6 +67,7 @@ const val OFFLINE_PROBE_INTERVAL_MS = 60_000L
  *         operation.  false if all [maxAttempts] were exhausted.
  */
 suspend fun runReconnectionLoop(
+    persistent: StateFlow<Boolean>? = null,
     maxAttempts: Int = DEFAULT_MAX_RECONNECT_ATTEMPTS,
     networkAvailable: StateFlow<Boolean>? = null,
     onAttemptStarting: (attempt: Int) -> Unit,
@@ -67,7 +75,7 @@ suspend fun runReconnectionLoop(
 ): Boolean {
     val infinite = maxAttempts < 0
     var attempt = 0
-    while (infinite || attempt < maxAttempts) {
+    while (infinite || attempt < maxAttempts || persistent?.value == true) {
         // Before the wait: a loop parked on a lost network must already report the
         // attempt, or the transport keeps reporting the dead connection as Connected.
         onAttemptStarting(attempt + 1)
@@ -86,7 +94,7 @@ suspend fun runReconnectionLoop(
             // Apply three-phase backoff. In infinite mode cap the backoff index at 9
             // so delay stays at 120s after the 10th attempt.
             val capped = if (infinite) attempt.coerceAtMost(9) else attempt
-            delay(reconnectBackoffMs(capped))
+            awaitBackoff(reconnectBackoffMs(capped), persistent)
             false
         }
         if (tryConnect(attempt + 1)) return true
@@ -94,4 +102,11 @@ suspend fun runReconnectionLoop(
         if (!probing) attempt++
     }
     return false
+}
+
+private suspend fun awaitBackoff(fullMs: Long, persistent: StateFlow<Boolean>?) {
+    val shortMs = fullMs.coerceAtMost(PERSISTENT_BACKOFF_CAP_MS)
+    delay(shortMs)
+    if (fullMs == shortMs) return
+    if (persistent == null) delay(fullMs - shortMs) else withTimeoutOrNull(fullMs - shortMs) { persistent.first { it } }
 }

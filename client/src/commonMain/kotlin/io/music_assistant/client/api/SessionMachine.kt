@@ -124,7 +124,7 @@ internal sealed interface SessionEvent {
     data object NoServer : SessionEvent
     data class SendFailed(val command: String, val error: Exception) : SessionEvent
     data class Transport(val gen: Int, val target: SessionTarget, val state: TransportState) : SessionEvent
-    data class WatchdogFired(val gen: Int) : SessionEvent
+    data class WatchdogFired(val gen: Int, val target: SessionTarget? = null) : SessionEvent
     data class ServerInfoTimeout(val gen: Int) : SessionEvent
 }
 
@@ -198,6 +198,8 @@ private class Transition(
                 ) {
                     log("External consumer active: state=Backgrounded but no savedInfo, no reconnect")
                 }
+                // The first connection failed before the car connected: nobody else would try again.
+                if (state is SessionState.Disconnected.Error) history("external consumer active", resume = true)
             }
 
             SessionEvent.ExternalConsumerInactive -> {
@@ -241,6 +243,7 @@ private class Transition(
                         "Connect watchdog: stuck in Connecting after ${CONNECT_TIMEOUT_MS}ms — failing out",
                         Severity.Warn,
                     )
+                    if (keepTrying(event.target)) return
                     // Error first, then disconnect: the transport's `Disconnected` that follows then
                     // finds a `Disconnected` state and is not read as user intent (`ByUser`), which
                     // `kickRecovery` would refuse to recover from.
@@ -265,7 +268,7 @@ private class Transition(
         when (state) {
             SessionState.Disconnected.Initial,
             is SessionState.Disconnected.Error,
-                -> history("JIT: state=${stateLabel(state)}", resume = false)
+                -> history("JIT: state=${stateLabel(state)}", resume = lifecycle.externalConsumer)
 
             SessionState.Disconnected.Backgrounded -> history("JIT: state=${stateLabel(state)}", resume = true)
 
@@ -351,6 +354,7 @@ private class Transition(
             }
 
             is TransportState.Failed -> {
+                if (keepTrying(target)) return
                 // In the background nobody sees an error, and Backgrounded reconnects on
                 // the next foreground without leaving the screen. The error state, and
                 // the Settings screen it leads to, is for a failure the user can watch.
@@ -416,17 +420,29 @@ private class Transition(
         return true
     }
 
+    /**
+     * A car shows the app, and the driver cannot press "connect" there: a server that worked before is
+     * tried again, also when the first connection fails. True when a new attempt has started.
+     */
+    private fun keepTrying(target: SessionTarget?): Boolean {
+        if (!lifecycle.externalConsumer || target == null || target != env.lastHistory?.target()) return false
+        log("Connect failed while a car shows the app: trying again")
+        start(target, resume = true)
+        return true
+    }
+
     private fun history(reason: String, resume: Boolean) {
         val entry = env.lastHistory ?: run {
             log("JIT: no history entry — cannot reconnect ($reason)")
             return
         }
         log("JIT reconnect via ${entry.type} ($reason)")
-        val target = when (entry.type) {
-            ConnectionType.DIRECT -> entry.connectionInfo?.let { SessionTarget.Direct(it) }
-            ConnectionType.WEBRTC -> entry.remoteId?.let { SessionTarget.WebRTC(RemoteId(it)) }
-        } ?: return
-        start(target, resume)
+        start(entry.target() ?: return, resume)
+    }
+
+    private fun ConnectionHistoryEntry.target(): SessionTarget? = when (type) {
+        ConnectionType.DIRECT -> connectionInfo?.let { SessionTarget.Direct(it) }
+        ConnectionType.WEBRTC -> remoteId?.let { SessionTarget.WebRTC(RemoteId(it)) }
     }
 
     private fun drop(newState: SessionState.Disconnected, cause: String) {
