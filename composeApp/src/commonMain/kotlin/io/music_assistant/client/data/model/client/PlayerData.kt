@@ -4,8 +4,16 @@ import io.music_assistant.client.data.model.client.items.AudioSource
 import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.ui.compose.common.DataState
 
-/** What a play request starts, and whether it was given up. */
-data class PlayTarget(val name: String, val failed: Boolean = false, val waiting: Boolean = false)
+/** What a play request starts, and whether it was given up. An empty [name] is not known (yet). */
+data class PlayTarget(
+    val name: String,
+    val failed: Boolean = false,
+    val waiting: Boolean = false,
+    /** The failure is so new that it is told even when the previous item still plays. */
+    val justFailed: Boolean = false,
+) {
+    fun isShown(playing: Boolean): Boolean = !failed || justFailed || !playing
+}
 
 data class PlayerData(
     val player: Player,
