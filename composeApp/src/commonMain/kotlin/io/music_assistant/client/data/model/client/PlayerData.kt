@@ -68,12 +68,17 @@ data class PlayerData(
     /** The source that plays in place of the queue, or null while a queue plays. */
     val externalSource: PlayerSource? get() = player.externalSource
 
+    /** Whether the position at [positionKey] moves. See [QueueInfo.advancesOn]. */
+    val positionAdvances: Boolean get() = queueInfo?.advancesOn(player) ?: player.isPlaying
+
     /** The key of the playback position in `PlayerPositionTracker`: the queue, or the external source. */
     val positionKey: String? get() = queueId ?: externalSource?.let { player.sourcePositionKey }
 
     /**
      * False for a source without pause support and for a radio stream, like the web app:
-     * the player then offers Stop instead of Pause.
+     * the player then offers Stop instead of Pause. A queue whose own source entry reports
+     * that it cannot pause (a Web Broadcast station) offers Stop too, while a radio stream
+     * stays Stop even when its queue could pause.
      */
     val canPauseContent: Boolean
         get() {
@@ -82,6 +87,7 @@ data class PlayerData(
             return when {
                 track is AudioSource -> track.canPlayPause
                 source != null -> source.canPlayPause
+                player.activeSourceEntry?.canPlayPause == false -> false
                 else -> player.currentMedia?.mediaType != MediaType.RADIO
             }
         }

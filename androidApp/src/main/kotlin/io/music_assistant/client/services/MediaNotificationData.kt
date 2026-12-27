@@ -98,6 +98,10 @@ data class MediaNotificationData(
             val longItemId = playerData.player.currentMedia?.queueItemId?.let(::sessionQueueItemId)
             val currentQueueTrack = playerData.queueInfo?.currentItem?.track
             val currentTrack = currentQueueTrack as? AppMediaItem
+            // The server refuses them on a dynamic playlist, and a radio stream has nothing to
+            // shuffle or repeat.
+            val hasQueueModes = playerData.queueInfo?.isDynamicPlaylist != true &&
+                currentQueueTrack?.mediaType != MediaType.RADIO
             MediaNotificationData(
             multiplePlayers = multiplePlayers,
             longItemId = longItemId,
@@ -109,10 +113,8 @@ data class MediaNotificationData(
             name = playerData.player.currentMedia?.title,
             artist = playerData.player.currentMedia?.artist,
             album = playerData.player.currentMedia?.album,
-            repeatMode = playerData.queueInfo?.repeatMode
-                ?.takeIf { playerData.queueInfo?.isDynamicPlaylist != true },
-            shuffleEnabled = playerData.queueInfo?.shuffleEnabled
-                ?.takeIf { playerData.queueInfo?.isDynamicPlaylist != true },
+            repeatMode = playerData.queueInfo?.repeatMode?.takeIf { hasQueueModes },
+            shuffleEnabled = playerData.queueInfo?.shuffleEnabled?.takeIf { hasQueueModes },
             isLongFormContent = playerData.queueInfo?.currentItem?.track.isLongFormSpokenContent,
             isFavoritableTrack = canEditLibrary && currentTrack
                 ?.let { it.mediaType == MediaType.TRACK && it.canBeFavorited } == true,

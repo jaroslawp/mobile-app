@@ -13,7 +13,7 @@ import org.koin.dsl.module
 
 fun appModule() = module {
     single { AutoLibrary(androidContext(), get(), get(), get(), get(), get(), get(), get(), get()) }
-    single { SharedMediaSessionManager(androidContext(), get(), get()) }
+    single { SharedMediaSessionManager(androidContext(), get(), get(), stations = get()) }
     single<CarConnectionMonitor> { AndroidCarConnectionMonitor(androidContext()) }
     single { AndroidDeviceAudioShare(androidContext(), DeviceAudioShareService::class.java) } bind DeviceAudioShare::class
 }

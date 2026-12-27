@@ -252,6 +252,9 @@ class MediaNotificationDataStationTest {
         assertNull(description.description)
         assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
         assertEquals("Unknown Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+        // Nothing to shuffle or repeat: no such buttons.
+        assertNull(data.shuffleEnabled)
+        assertNull(data.repeatMode)
         // A stream has no end, and the car shows "0:00" for a missing length.
         assertEquals(-1L, metadata.getLong(MediaMetadataCompat.METADATA_KEY_DURATION))
     }

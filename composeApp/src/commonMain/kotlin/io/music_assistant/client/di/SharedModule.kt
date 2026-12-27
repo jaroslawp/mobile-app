@@ -5,6 +5,7 @@ import io.music_assistant.client.api.ErrorMessageBus
 import io.music_assistant.client.api.KtorServiceClient
 import io.music_assistant.client.api.Request
 import io.music_assistant.client.api.ServiceClient
+import io.music_assistant.client.api.fetchAllPages
 import io.music_assistant.client.auth.AuthCoordinator
 import io.music_assistant.client.auth.AuthenticationManager
 import io.music_assistant.client.connection.ConnectionManager
@@ -25,9 +26,12 @@ import io.music_assistant.client.data.announcement.AnnouncementRepository
 import io.music_assistant.client.data.factory.MediaItemFactory
 import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
+import io.music_assistant.client.data.model.client.items.isAiRadioShow
+import io.music_assistant.client.data.model.server.ServerMediaItem
 import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayLinkRunner
+import io.music_assistant.client.data.play.StationSwitcher
 import io.music_assistant.client.data.play.playStartedAfterAll
 import io.music_assistant.client.data.repository.AiRadioRepository
 import io.music_assistant.client.data.repository.BookmarkRepository
@@ -96,6 +100,7 @@ import io.music_assistant.client.utils.NetworkMonitor
 import io.music_assistant.client.utils.appVersion
 import io.music_assistant.client.utils.currentTimeMillis
 import io.music_assistant.client.utils.mainDispatcher
+import io.music_assistant.client.utils.resultAs
 import io.music_assistant.client.watchlink.WatchConfigPublisher
 import io.music_assistant.client.watchlink.WatchLink
 import io.music_assistant.sendspin.api.SendspinKeyStore
@@ -251,6 +256,21 @@ fun sharedModule(
                 providerRepository = get(),
                 mediaItemFactory = get(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+            )
+        }
+        single {
+            val apiClient = get<ServiceClient>()
+            val dispatcher = get<PlayDispatcher>()
+            val itemFactory = get<MediaItemFactory>()
+            StationSwitcher(
+                scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+                load = {
+                    Request.RadioStation.listLibrary(favorite = true)
+                        .fetchAllPages { apiClient.sendRequest(it).resultAs<List<ServerMediaItem>>() }
+                        ?.let(itemFactory::createList)
+                        ?.filter { it.isPlayable && !it.isAiRadioShow }
+                },
+                play = dispatcher::play,
             )
         }
         single {                            // Sole play_media sender; requests outlive the screen

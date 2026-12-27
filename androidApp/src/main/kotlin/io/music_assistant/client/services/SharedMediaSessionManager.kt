@@ -42,6 +42,7 @@ import io.music_assistant.client.data.model.client.presentationChapter
 import io.music_assistant.client.data.model.client.toAbsoluteSeekSeconds
 import io.music_assistant.client.data.play.AudioNotice
 import io.music_assistant.client.data.play.OUTAGE_PATIENCE_MS
+import io.music_assistant.client.data.play.StationSwitcher
 import io.music_assistant.client.data.withPresentationChapter
 import io.music_assistant.client.ui.compose.common.action.PlayerAction
 import io.music_assistant.client.ui.compose.home.QueueDisplayRow
@@ -176,6 +177,7 @@ class SharedMediaSessionManager(
     private val dataSource: MainDataSource,
     private val carConnection: CarConnectionMonitor,
     private val managerScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val stations: StationSwitcher? = null,
 ) {
     private var mediaSession: MediaSessionCompat? = null
     private var writerScope: CoroutineScope? = null
@@ -521,8 +523,8 @@ class SharedMediaSessionManager(
         object : MediaSessionCompat.Callback() {
             override fun onPlay() = act(PlayerAction.Play)
             override fun onPause() = act(PlayerAction.Pause)
-            override fun onSkipToNext() = act(PlayerAction.Next)
-            override fun onSkipToPrevious() = act(PlayerAction.Previous)
+            override fun onSkipToNext() = skip(PlayerAction.Next)
+            override fun onSkipToPrevious() = skip(PlayerAction.Previous)
             override fun onFastForward() = act(PlayerAction.SeekBy(LongFormSeekDefaults.FORWARD_SECONDS))
             override fun onRewind() = act(PlayerAction.SeekBy(-LongFormSeekDefaults.BACK_SECONDS))
 
@@ -615,6 +617,14 @@ class SharedMediaSessionManager(
                 }
             }
         }
+
+    /** Next or Previous: another station while a radio station plays, else another queue item. */
+    private fun skip(action: PlayerAction) {
+        val player = currentPlayer()
+        if (player == null || stations?.handles(player) != true) return act(action)
+        dropHeldPlay()
+        stations.switch(player, forward = action == PlayerAction.Next) { act(action) }
+    }
 
     private fun act(action: PlayerAction) {
         if (action != PlayerAction.Play) dropHeldPlay()
@@ -764,6 +774,7 @@ class SharedMediaSessionManager(
             writeIdleToSession(session)
             return
         }
+        if (data.stationName != null) stations?.prepare()
         val state = when {
             // Playing for the server, but silent: the position must not run on.
             data.audioNotice?.isSilent == true -> PlaybackStateCompat.STATE_BUFFERING
@@ -1042,7 +1053,10 @@ internal fun buildMediaSessionMetadata(
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, status)
             .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, starting)
             .putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, starting)
-            .putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, bitmap?.takeIf { data.playTarget == null } ?: noCover)
+            .putBitmap(
+                MediaMetadataCompat.METADATA_KEY_ALBUM_ART,
+                bitmap?.takeIf { data.playTarget == null } ?: noCover,
+            )
             .putLong(
                 MediaMetadataCompat.METADATA_KEY_DURATION,
                 data.duration.takeIf { data.playTarget == null } ?: NO_LENGTH,
