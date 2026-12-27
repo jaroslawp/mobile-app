@@ -272,10 +272,12 @@ class AndroidAutoPlaybackService : MediaBrowserServiceCompat() {
     private fun observeSessionState() {
         scope.launch {
             var wasAuthenticated = false
-            // While the local player still plays, or says itself why it is silent, an error would
-            // hide that and stand over music that goes on.
+            // An error empties the card and disables its buttons. While the local player has
+            // something loaded, it says itself that the connection is down, and Play still works.
             val playerSpeaks = dataSource.localPlayer
-                .map { it?.player?.isPlaying == true || it?.isWaitingForSound == true || it?.isPlayFailed == true }
+                .map {
+                    it?.queueInfo?.currentItem != null || it?.player?.currentMedia != null || it?.playTarget != null
+                }
                 .distinctUntilChanged()
             combine(dataSource.apiClient.sessionState, playerSpeaks, ::Pair).collect { (state, speaks) ->
                 when (state) {

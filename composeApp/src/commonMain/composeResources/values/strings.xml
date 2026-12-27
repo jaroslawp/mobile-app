@@ -166,7 +166,7 @@
   <string name="play_status_failed">Could not play</string>
   <string name="play_status_waiting">Waiting for connection…</string>
   <string name="play_status_buffering">Buffering…</string>
-  <string name="play_status_connection_lost">Connection lost, reconnecting…</string>
+  <string name="play_status_connection_lost">Reconnecting…</string>
   <string name="play_status_resuming">Resuming…</string>
   <string name="play_status_from_buffer">Playing · reconnecting…</string>
   <string name="command_not_sent">Connection problem: that may not have worked</string>

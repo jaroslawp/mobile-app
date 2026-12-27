@@ -826,6 +826,7 @@ class SharedMediaSessionManager(
             return data.playTarget ?: data.stationName?.takeIf { it.isNotBlank() } ?: data.name ?: ""
         }
         if (data.audioNotice == AudioNotice.PLAYING_FROM_BUFFER) strings?.let { return it.fromBuffer }
+        if (data.audioNotice == AudioNotice.PAUSED_OFFLINE) strings?.let { return it.connectionLost }
         val artist = data.chapterName ?: data.artist ?: strings?.unknownArtist ?: ""
         val player = data.playerName?.takeIf { multiPlayer } ?: return artist
         return strings?.artistWithPlayer(artist, player) ?: artist

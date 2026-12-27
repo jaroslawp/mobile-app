@@ -33,16 +33,19 @@ enum class AudioNotice {
 
     /** The connection is down, and the audio received before still plays. */
     PLAYING_FROM_BUFFER,
+
+    /** Paused, and the connection is down: Play works, but it has to wait. */
+    PAUSED_OFFLINE,
     ;
 
     /** True when nothing sounds although something should. */
-    val isSilent: Boolean get() = this != PLAYING_FROM_BUFFER
+    val isSilent: Boolean get() = this != PLAYING_FROM_BUFFER && this != PAUSED_OFFLINE
 }
 
 internal val AudioNotice.label: StringResource
     get() = when (this) {
         AudioNotice.BUFFERING -> Res.string.play_status_buffering
-        AudioNotice.CONNECTION_LOST -> Res.string.play_status_connection_lost
+        AudioNotice.CONNECTION_LOST, AudioNotice.PAUSED_OFFLINE -> Res.string.play_status_connection_lost
         AudioNotice.RESUMING -> Res.string.play_status_resuming
         AudioNotice.PLAYING_FROM_BUFFER -> Res.string.play_status_from_buffer
     }
@@ -66,7 +69,7 @@ internal fun audioNoticeOf(
     val connected = sessionReady && link is PlayerState.Connected
     return when {
         interrupted -> if (connected) AudioNotice.RESUMING else AudioNotice.CONNECTION_LOST
-        !isPlaying -> null
+        !isPlaying -> AudioNotice.PAUSED_OFFLINE.takeIf { session is SessionState.Reconnecting }
         link.audio.sounds -> AudioNotice.PLAYING_FROM_BUFFER.takeUnless { connected }
         link is PlayerState.Connected -> AudioNotice.BUFFERING
         else -> AudioNotice.CONNECTION_LOST
