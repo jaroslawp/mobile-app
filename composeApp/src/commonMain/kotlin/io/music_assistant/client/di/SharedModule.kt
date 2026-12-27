@@ -262,7 +262,7 @@ fun sharedModule(
                 beforeResume = localPlayer::prepareResume,
                 isReady = apiClient.isReadyForCommands,
                 requestRecovery = apiClient::requestCommandRecovery,
-                startedAfterAll = { queueId, uri -> apiClient.playStartedAfterAll(queueId, uri) },
+                startedAfterAll = apiClient::playStartedAfterAll,
                 pauseAgain = localPlayer::pauseAgain,
                 resolveName = { uri ->
                     val item = apiClient.sendRequest(Request.Library.itemByUri(uri)).getOrNull()?.result
