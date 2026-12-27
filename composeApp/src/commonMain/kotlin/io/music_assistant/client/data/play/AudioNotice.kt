@@ -97,7 +97,9 @@ internal data class AudioNoticeInput(val notice: AudioNotice?, val pending: Bool
 internal fun Flow<AudioNoticeInput>.settled(): Flow<AudioNotice?> {
     var shown = false
     return distinctUntilChanged().transformLatest { (notice, pending) ->
-        if (notice != null && !pending && !shown) {
+        // A stop by the outage is no gap that may pass: without its text "paused" would show.
+        val certain = notice == AudioNotice.CONNECTION_LOST || notice == AudioNotice.RESUMING
+        if (notice != null && !pending && !shown && !certain) {
             emit(null)
             delay(AUDIO_NOTICE_DELAY_MS)
         }
