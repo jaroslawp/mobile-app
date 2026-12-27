@@ -131,6 +131,7 @@ fun sharedModule(
             webrtcHttpClient = get(named("webrtcHttpClient")),
             networkAvailable = get<NetworkMonitor>().isAvailable,
             webRtcClient = get(),
+            defaultNetwork = get<NetworkMonitor>().defaultNetwork,
         )
         LostCommandReporter(client, errorBus)
     },

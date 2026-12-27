@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -141,6 +142,8 @@ class WebRTCTransport(
     /** Outlives the transport: it runs the teardown that [close] must not cancel. */
     private val parentScope: CoroutineScope,
     private val networkAvailable: StateFlow<Boolean>? = null,
+    /** See [followDefaultNetwork]. */
+    private val defaultNetwork: StateFlow<Long?>? = null,
     /** See [runReconnectionLoop]. */
     private val persistent: StateFlow<Boolean>? = null,
     private val maxReconnectAttempts: Int = DEFAULT_MAX_RECONNECT_ATTEMPTS,
@@ -184,6 +187,8 @@ class WebRTCTransport(
     private var stateMonitorJob: Job? = null
     private var reconnectionJob: Job? = null
     private var networkWatchJob: Job? = null
+    private var networkMoveJob: Job? = null
+    private var startedOnNetwork: Long? = null
     private var httpProxyChannelJob: Job? = null
 
     // Feature detection runs once per connection; cleared with the manager it belongs to.
@@ -199,6 +204,7 @@ class WebRTCTransport(
     override fun connect() {
         connectionJob?.cancel()
         startNetworkWatchIfNeeded()
+        startNetworkMoveIfNeeded()
         connectionJob = scope.launch {
             _state.value = TransportState.Connecting
             // A retried attempt reports no Failed: the reconnection loop owns the outcome.
@@ -223,15 +229,30 @@ class WebRTCTransport(
             net.collect { available ->
                 if (wasAvailable && !available && _state.value is TransportState.Connected) {
                     logger.w { "Default network lost — proactively aborting connection (skipping libwebrtc ICE timeout)" }
-                    onNetworkLost()
+                    reconnectNow("network_lost")
                 }
                 wasAvailable = available
             }
         }
     }
 
-    private fun onNetworkLost() {
-        manager?.diagnostics?.event("reconnect trigger=network_lost")
+    private fun startNetworkMoveIfNeeded() {
+        val net = defaultNetwork ?: return
+        if (networkMoveJob?.isActive == true) return
+        networkMoveJob = scope.launch {
+            followDefaultNetwork(
+                defaultNetwork = net,
+                connected = state.map { it is TransportState.Connected },
+                startedOn = { startedOnNetwork },
+            ) {
+                logger.i { "The system uses another network now: moving the connection there" }
+                reconnectNow("network_changed")
+            }
+        }
+    }
+
+    private fun reconnectNow(trigger: String) {
+        manager?.diagnostics?.event("reconnect trigger=$trigger")
         // Pre-empt the slow path: cancel state monitor, tear down manager, and start the
         // reconnection loop. The loop gates on networkAvailable, so it waits until a
         // network is back before attempting. connectionJob is also cancelled so an
@@ -250,6 +271,7 @@ class WebRTCTransport(
         try {
             // Clean up old manager (does not cancel reconnectionJob — we may be inside it)
             cleanupManager()
+            startedOnNetwork = defaultNetwork?.value
             val mgr = createManager()
             manager = mgr
             // Before connect: the manager drops a message that has no subscriber, and the server
@@ -456,6 +478,8 @@ class WebRTCTransport(
         stateMonitorJob = null
         networkWatchJob?.cancel()
         networkWatchJob = null
+        networkMoveJob?.cancel()
+        networkMoveJob = null
         httpProxyChannelJob?.cancel()
         httpProxyChannelJob = null
         httpProxyChannelRequested = false

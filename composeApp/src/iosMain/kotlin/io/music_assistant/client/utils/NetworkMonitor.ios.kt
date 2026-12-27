@@ -20,6 +20,9 @@ actual class NetworkMonitor actual constructor(@Suppress("UNUSED_PARAMETER") pla
     private val _isAvailable = MutableStateFlow(true)
     actual val isAvailable: StateFlow<Boolean> = _isAvailable.asStateFlow()
 
+    /** Not followed on iOS yet: a connection stays on its network until that is gone. */
+    actual val defaultNetwork: StateFlow<Long?> = MutableStateFlow(null)
+
     // A property: a monitor that only a local holds can be released, and then the value freezes.
     private val monitor = nw_path_monitor_create()
 

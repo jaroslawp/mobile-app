@@ -77,6 +77,7 @@ class KtorServiceClient(
     private val webrtcHttpClient: HttpClient,
     private val networkAvailable: StateFlow<Boolean>,
     private val webRtcClient: WebRtcClient,
+    private val defaultNetwork: StateFlow<Long?>,
 ) : ServiceClient, CoroutineScope {
     private val logger = Logger.withTag("Session.ServiceClient")
     private val supervisorJob = SupervisorJob()
@@ -520,6 +521,7 @@ class KtorServiceClient(
                 remoteId = target.remoteId,
                 parentScope = this,
                 networkAvailable = networkAvailable,
+                defaultNetwork = defaultNetwork,
                 persistent = watched,
                 retryInitialFailure = open.resume,
                 onStateChange = { onTransportStateChange(open.gen) },
