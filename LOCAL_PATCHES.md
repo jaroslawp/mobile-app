@@ -72,8 +72,11 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
   the artist showed it twice on a real car's driver display: that line and the car's second line are the same field.
 - The car's own screen shows the station only while connecting or without a song title. Android Auto has no
   third line there, neither with nor without the progress bar (compared on a normal and a wide screen).
-- "Buffering…" for over a minute was true: the audio arrived, but on average about 9 s too late, and was
-  dropped (652 chunks) until the play was started again. Seen once, cause not known (a slow Wi-Fi is likely).
+- "Buffering…" for over a minute was true: the audio arrived about 9 s too late and was dropped (652 chunks). Now a
+  stream that brings only late audio for 5 s is played that much later (`fallBehind` in `Scheduler.kt`); no command
+  goes to the server. Tested with a throwaway build that held all audio back by 9 s: sound after 6.4 s of late audio,
+  and silent after a pause.
+- A pause within seconds of connecting to the car is undone by Android Auto itself (its own Play, 0.5 s later).
 - Next and Previous on a station leave one item in the queue. Before, the old queue stayed behind the station and
   the server went on to it when the station sent no sound.
 - Not tried on the phone: a station that does not start with the new queue rule.
