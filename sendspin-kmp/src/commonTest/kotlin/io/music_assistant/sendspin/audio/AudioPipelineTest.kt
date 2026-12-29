@@ -265,6 +265,91 @@ class AudioPipelineTest {
         assertEquals(5, h.handle.writes.size)
     }
 
+    /** Feeds [count] chunks of 100 ms, one each 100 ms, all due [lateMillis] before they arrive. */
+    private suspend fun TestScope.feedLate(h: Harness, count: Int, lateMillis: Long) = repeat(count) {
+        h.pipeline.onAudio(h.chunk(currentTime - lateMillis, millis = 100))
+        advanceTimeBy(100)
+        runCurrent()
+    }
+
+    private fun Harness.soundMillis() = handle.writes.sumOf { w -> w.count { it != 0.toByte() } } / (48 * bytesPerFrame)
+
+    @Test
+    fun aStreamThatStaysLateIsPlayedLaterInsteadOfNeverAgain() = pipelineTest { h ->
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 49, lateMillis = 9_000)
+        assertEquals(0, h.handle.writes.size, "a short delay may still pass")
+        feedLate(h, 150, lateMillis = 9_000)
+        assertTrue(h.soundMillis() >= 12_500, "heard only ${h.soundMillis()} ms")
+        assertEquals(listOf<AudioEvent>(AudioEvent.Started), h.drainEvents())
+        assertEquals(AudioPhase.Playing, h.pipeline.status.value.phase)
+    }
+
+    @Test
+    fun aStreamThatCatchesUpInTimeKeepsTheServersTimeline() = pipelineTest { h ->
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 40, lateMillis = 9_000)
+        h.pipeline.onAudio(h.chunk(currentTime, millis = 100))
+        runCurrent()
+        assertEquals(100, h.soundMillis())
+    }
+
+    @Test
+    fun aHeldOrEndedStreamStaysSilentHoweverLateItsAudioIs() = pipelineTest { h ->
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 45, lateMillis = 9_000)
+        h.pipeline.hold(true)
+        feedLate(h, 150, lateMillis = 9_000)
+        assertEquals(0, h.handle.writes.size, "held")
+        h.pipeline.hold(false)
+        feedLate(h, 55, lateMillis = 9_000) // the stream moved back, and its first audio waits
+        h.pipeline.apply(StreamAction.End)
+        feedLate(h, 150, lateMillis = 9_000)
+        assertEquals(0, h.handle.writes.size, "ended")
+    }
+
+    @Test
+    fun aNewStreamDoesNotInheritTheLag() = pipelineTest { h ->
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 100, lateMillis = 9_000)
+        assertTrue(h.soundMillis() > 0)
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        h.pipeline.onAudio(h.chunk(currentTime, millis = 100))
+        runCurrent()
+        assertEquals(100, h.soundMillis(), "played at once")
+    }
+
+    @Test
+    fun aLateStreamThatCatchesUpPlaysOnWithoutGapsWhenTheBufferOverflows() = pipelineTest { h ->
+        h.pipeline.capacityBytes = 30 * h.chunk(0, millis = 100).length
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 100, lateMillis = 9_000)
+        // The network catches up: the 9 s that were on the way arrive at once, the rest in time.
+        val now = currentTime
+        for (due in now - 9_000 until now step 100) h.pipeline.onAudio(h.chunk(due, millis = 100))
+        runCurrent()
+        val before = h.soundMillis()
+        feedLate(h, 100, lateMillis = 0)
+        assertTrue(h.soundMillis() - before >= 9_500, "heard only ${h.soundMillis() - before} ms of 10 s")
+    }
+
+    @Test
+    fun aTimelineThatJumpsAheadIsNotWaitedForWhileBehind() = pipelineTest { h ->
+        h.pipeline.apply(StreamAction.StartFresh(flac))
+        runCurrent()
+        feedLate(h, 100, lateMillis = 9_000)
+        advanceTimeBy(5_000) // all queued audio has played
+        val before = h.soundMillis()
+        feedLate(h, 20, lateMillis = 0)
+        assertTrue(h.soundMillis() - before >= 1_800, "heard only ${h.soundMillis() - before} ms of 2 s")
+    }
+
     /**
      * Feeds 10 ms chunks of an 8 kHz rising ramp, 4 per frame, and returns the bytes fed: an interpolated
      * frame then lands between two input values. Time stands still and every write is queued, so each
