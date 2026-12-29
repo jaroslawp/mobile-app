@@ -67,9 +67,13 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
 
 ## Tested (2026-12-29, phone and Desktop Head Unit)
 
-- "ARTIST / TITLE" sent as one title: title on the first line, "artist · station" on the second, in the full
-  player and on the map card (there a long station name is cut off). The driver display gets song, artist line
-  and station (as the album); the simulator's window draws the dot as "Â·". A real car's display: not seen.
+- "ARTIST / TITLE" sent as one title: title and artist on their own lines, in the full player and on the map card.
+  The driver display gets artist, station (as the album) and title, each once. A build that joined the station to
+  the artist showed it twice on a real car's driver display: that line and the car's second line are the same field.
+- The car's own screen shows the station only while connecting or without a song title. Android Auto has no
+  third line there, neither with nor without the progress bar (compared on a normal and a wide screen).
+- "Buffering…" for over a minute was true: the audio arrived, but on average about 9 s too late, and was
+  dropped (652 chunks) until the play was started again. Seen once, cause not known (a slow Wi-Fi is likely).
 - Next and Previous on a station leave one item in the queue. Before, the old queue stayed behind the station and
   the server went on to it when the station sent no sound.
 - Not tried on the phone: a station that does not start with the new queue rule.
