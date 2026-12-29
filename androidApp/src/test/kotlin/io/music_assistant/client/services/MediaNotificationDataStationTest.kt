@@ -211,25 +211,32 @@ class MediaNotificationDataStationTest {
         val description = metadata.description
 
         assertEquals("On Air Song", description.title.toString())
-        assertEquals("On Air Artist · Example Radio", description.subtitle.toString())
+        assertEquals("On Air Artist", description.subtitle.toString())
         assertEquals("Example Radio", description.description.toString())
         assertEquals("On Air Song", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
         assertEquals("On Air Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
-        assertEquals("On Air Album", metadata.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+        assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
     }
 
     @Test
-    fun `a song without an artist has the station in the second line`() {
-        val metadata = buildMediaSessionMetadata(
-            data = radioDisplayData(name = "On Air Song", artist = null, station = "Example Radio"),
+    fun `the station is the album, but not when it is the title`() {
+        fun metadata(name: String?, artist: String?) = buildMediaSessionMetadata(
+            data = radioDisplayData(name = name, artist = artist, station = "Example Radio")
+                .copy(album = "Example Radio"),
             bitmap = null,
             unknownTrack = "Unknown Track",
-            artist = "Unknown Artist",
+            artist = artist ?: "Unknown Artist",
         )
 
-        assertEquals("On Air Song", metadata.description.title.toString())
-        assertEquals("Example Radio", metadata.description.subtitle.toString())
-        assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+        val song = metadata("On Air Song", "On Air Artist")
+        assertEquals("On Air Artist", song.description.subtitle.toString())
+        assertEquals("Example Radio", song.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+        val news = metadata("News", null)
+        assertNull(news.description.subtitle)
+        assertNull(news.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+        assertEquals("Example Radio", news.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+        assertNull(metadata("Example Radio", null).getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+        assertNull(metadata(null, null).getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
     }
 
     @Test
@@ -265,7 +272,7 @@ class MediaNotificationDataStationTest {
         assertNull(description.subtitle)
         assertNull(description.description)
         assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
-        assertEquals("Unknown Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
+        assertNull(metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
         // Nothing to shuffle or repeat: no such buttons.
         assertNull(data.shuffleEnabled)
         assertNull(data.repeatMode)
