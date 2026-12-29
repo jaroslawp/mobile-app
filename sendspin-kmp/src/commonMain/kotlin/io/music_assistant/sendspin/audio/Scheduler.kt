@@ -38,6 +38,9 @@ import kotlin.math.abs
  * A pass-through decoder (`outputCodec != PCM`, the sink decodes) forces open
  * loop too: the bytes are opaque, so they cannot be trimmed, padded or resampled.
  *
+ * A stream whose audio all arrives after it was due would stay silent for ever. After
+ * [LATE_SILENCE_MICROS] of that, the whole stream is played later by that much ([lagMicros]).
+ *
  * An in-place `stream/start` changes the format at a chunk boundary: the decoder
  * switches at the first chunk tagged with the new format. A switch that keeps the
  * sink format is gapless. Another sink format rebuilds the sink after the old audio
@@ -92,6 +95,15 @@ internal class Scheduler(
     private var lastWriteMicros = 0L
     private var clockWaitSinceMicros: Long? = null
 
+    /** How much later than the server's timeline this stream plays, because its audio arrives late. */
+    private var lagMicros = 0L
+
+    /** Since when every chunk was dropped as late, with nothing heard in between; null after a write. */
+    private var lateSinceMicros: Long? = null
+
+    /** [JitterBuffer.evicted] when the lag was last checked against the room in the buffer. */
+    private var evictedAtLag = 0L
+
     /** Lead of the chunk being written, for the first-audio report. */
     private var lastLeadMicros = 0L
 
@@ -129,6 +141,7 @@ internal class Scheduler(
             played = false // the next write is a new start: the app must be told again
             flushes++
             restartCorrection()
+            resetLag()
         }
         when {
             state.phase != StreamPhase.Playing || state.held -> {
@@ -176,7 +189,46 @@ internal class Scheduler(
         evictedAtOpen = pipeline.buffer.evicted
         correctionLogs = 0
         lastWriteMicros = 0L
+        resetLag()
         publish(AudioPhase.Buffering, starved = false)
+    }
+
+    private fun resetLag() {
+        lagMicros = 0L
+        lateSinceMicros = null
+    }
+
+    /**
+     * Called for a chunk that is [late] as a whole. True when the stream moved back instead, so that
+     * this chunk is due again: in [LAG_MARGIN_MICROS], which lets some audio gather first. It only
+     * moves the audio of a stream that plays; it starts nothing and asks the server for nothing.
+     */
+    private fun fallBehind(late: Long): Boolean {
+        val now = clock.nowMicros()
+        val since = lateSinceMicros ?: now.also { lateSinceMicros = it }
+        if (now - since < LATE_SILENCE_MICROS) return false
+        lagMicros += late + LAG_MARGIN_MICROS
+        lateSinceMicros = null
+        evictedAtLag = pipeline.buffer.evicted
+        logger.w {
+            "All audio came late for ${(now - since) / MICROS_PER_MILLI} ms: playing ${lagMicros / MICROS_PER_MILLI} ms behind"
+        }
+        return true
+    }
+
+    /**
+     * Takes back as much of the lag as [lead] allows, and returns the lead that is left. Needed when the
+     * network caught up and the buffer overflows (the server does not know about the lag), or when the
+     * timeline jumped: waiting for the old due time would be a silence without a reason.
+     */
+    private fun catchUp(lead: Long): Long {
+        if (lagMicros == 0L || lead <= 0L) return lead
+        val evicted = pipeline.buffer.evicted
+        if (evicted == evictedAtLag && lead <= MAX_LAG_LEAD_MICROS) return lead
+        evictedAtLag = evicted
+        val taken = minOf(lead, lagMicros)
+        lagMicros -= taken
+        return lead - taken
     }
 
     /**
@@ -194,7 +246,7 @@ internal class Scheduler(
         val pending = pendingSink ?: return true
         // The chunks before [head] end where it starts: closing the sink earlier cuts them.
         val untilHeard = clockSync.toLocalMicros(head.chunk.timestampMicros)
-            ?.plus(pipeline.userDelayMicros)
+            ?.plus(pipeline.userDelayMicros + lagMicros)
             ?.minus(clock.nowMicros())
             ?: 0L
         if (played && untilHeard > 0) {
@@ -272,7 +324,7 @@ internal class Scheduler(
         val out = handle ?: return false
         val fmt = format ?: return false
         checkUnderruns(out)
-        val target = clockSync.toLocalMicros(chunk.timestampMicros)?.plus(pipeline.userDelayMicros)
+        val target = clockSync.toLocalMicros(chunk.timestampMicros)?.plus(pipeline.userDelayMicros + lagMicros)
         lastLeadMicros = 0L
         if (target == null) {
             // No clock estimate yet (first probe burst pending): hold the chunk briefly
@@ -290,7 +342,7 @@ internal class Scheduler(
         val position = if (opaque) null else out.position()
         val latency = out.latencyMicros ?: 0L
         val queuedMicros = position?.let { queuedMicros(it, fmt) } ?: 0L
-        val lead = target - (clock.nowMicros() + queuedMicros + latency)
+        val lead = catchUp(target - (clock.nowMicros() + queuedMicros + latency))
         lastLeadMicros = lead
 
         if (position == null) {
@@ -304,6 +356,8 @@ internal class Scheduler(
         }
         if (lead < -HARD_TOLERANCE_MICROS) {
             val late = -lead
+            // Before the decode: a chunk that is due again is decoded when it plays.
+            if (fallBehind(late)) return false
             lateDrops++
             lateMicros += late
             logCorrection("late", lead, queuedMicros, position)
@@ -402,6 +456,7 @@ internal class Scheduler(
         }
         if (fmt.isPcm) framesWritten += length / fmt.bytesPerFrame
         lastWriteMicros = clock.nowMicros()
+        lateSinceMicros = null
         if (!played && length > 0) {
             played = true
             reportFirstAudio()
@@ -540,6 +595,15 @@ internal class Scheduler(
 
         /** Largest silence written in one go; larger leads wait instead. */
         const val MAX_SILENCE_MICROS = 200_000L
+
+        /** Silence with only late chunks before the stream moves back; a burst after a gap catches up sooner. */
+        const val LATE_SILENCE_MICROS = 5_000_000L
+
+        /** Audio gathered before a stream that moved back plays: the next chunks come no more evenly. */
+        const val LAG_MARGIN_MICROS = 2_000_000L
+
+        /** A longer lead than the margin explains means that the timeline jumped. */
+        const val MAX_LAG_LEAD_MICROS = LAG_MARGIN_MICROS + 1_000_000L
 
         const val DECODER_FAILURE_LIMIT = 5
 
