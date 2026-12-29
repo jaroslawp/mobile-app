@@ -65,6 +65,15 @@ settings. Enable the built-in (Sendspin) player in the app to play on the phone 
 - With the map on the full screen, Android Auto's bar shows the text for some seconds only, then the buttons.
 - Android Auto shows BUFFERING as STOPPED in its own messages.
 
+## Tested (2026-12-29, phone and Desktop Head Unit)
+
+- "ARTIST / TITLE" sent as one title: title on the first line, "artist · station" on the second, in the full
+  player and on the map card (there a long station name is cut off). The driver display gets song, artist line
+  and station (as the album); the simulator's window draws the dot as "Â·". A real car's display: not seen.
+- Next and Previous on a station leave one item in the queue. Before, the old queue stayed behind the station and
+  the server went on to it when the station sent no sound.
+- Not tried on the phone: a station that does not start with the new queue rule.
+
 ## Keeping up to date
 
 New work goes to `reconnect` or `radio-ui`; then merge that branch into `local-patches`.
