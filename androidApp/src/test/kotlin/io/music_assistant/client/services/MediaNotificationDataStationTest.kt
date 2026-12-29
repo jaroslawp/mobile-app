@@ -211,11 +211,25 @@ class MediaNotificationDataStationTest {
         val description = metadata.description
 
         assertEquals("On Air Song", description.title.toString())
-        assertEquals("On Air Artist", description.subtitle.toString())
+        assertEquals("On Air Artist · Example Radio", description.subtitle.toString())
         assertEquals("Example Radio", description.description.toString())
         assertEquals("On Air Song", metadata.getString(MediaMetadataCompat.METADATA_KEY_TITLE))
         assertEquals("On Air Artist", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
         assertEquals("On Air Album", metadata.getString(MediaMetadataCompat.METADATA_KEY_ALBUM))
+    }
+
+    @Test
+    fun `a song without an artist has the station in the second line`() {
+        val metadata = buildMediaSessionMetadata(
+            data = radioDisplayData(name = "On Air Song", artist = null, station = "Example Radio"),
+            bitmap = null,
+            unknownTrack = "Unknown Track",
+            artist = "Unknown Artist",
+        )
+
+        assertEquals("On Air Song", metadata.description.title.toString())
+        assertEquals("Example Radio", metadata.description.subtitle.toString())
+        assertEquals("Example Radio", metadata.getString(MediaMetadataCompat.METADATA_KEY_ARTIST))
     }
 
     @Test

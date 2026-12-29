@@ -1016,8 +1016,8 @@ class SharedMediaSessionManager(
 
 /**
  * Build the canonical metadata plus Android's preferred display projection. Radio streams
- * show the on-air title and artist, with the station in the description when that adds
- * information. If the station has to stand in for a missing title, don't repeat it in the
+ * show the on-air title, and below it the artist and the station: the car and the shade draw
+ * those two lines only. The station is also in the description when that adds information. If the station has to stand in for a missing title, don't repeat it in the
  * description. MediaMetadataCompat only honors DISPLAY_DESCRIPTION when DISPLAY_TITLE is set.
  * Non-radio items keep the platform's normal title / artist / album description fallback.
  */
@@ -1062,15 +1062,20 @@ internal fun buildMediaSessionMetadata(
             )
             .build()
     }
+    val displaySubtitle = listOfNotNull(displayArtist, displayStation).joinToString(" · ")
     return MediaMetadataCompat.Builder()
         .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
-        .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
+        .putString(
+            MediaMetadataCompat.METADATA_KEY_ARTIST,
+            // The station says more than "Unknown Artist".
+            displayStation?.takeIf { data.artist.isNullOrBlank() } ?: artist,
+        )
         .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, data.album)
         .also { builder ->
             station?.let {
                 builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_TITLE, title)
-                displayArtist?.let { value ->
-                    builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, value)
+                if (displaySubtitle.isNotEmpty()) {
+                    builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_SUBTITLE, displaySubtitle)
                 }
                 displayStation?.let { value ->
                     builder.putString(MediaMetadataCompat.METADATA_KEY_DISPLAY_DESCRIPTION, value)
