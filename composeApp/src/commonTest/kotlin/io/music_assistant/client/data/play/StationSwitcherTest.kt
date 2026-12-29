@@ -3,6 +3,7 @@ package io.music_assistant.client.data.play
 import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.PlayerDataFixtures
 import io.music_assistant.client.data.model.client.PlayerDataFixtures.toQueue
+import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.client.QueueTrack
 import io.music_assistant.client.data.model.client.items.AppMediaItem
 import io.music_assistant.client.data.model.client.items.PlayableItem
@@ -49,6 +50,15 @@ class StationSwitcherTest {
     private fun TestScope.press(switcher: StationSwitcher, data: PlayerData, forward: Boolean = true) {
         switcher.switch(data, forward) { plain++ }
         runCurrent()
+    }
+
+    @Test
+    fun `the station replaces the queue`() = runTest {
+        val options = mutableListOf<QueueOption?>()
+        val switcher = StationSwitcher(backgroundScope, { favorites }, { options += it.option }, testTimeSource)
+        press(switcher, playing(nostalgie))
+
+        assertEquals(listOf<QueueOption?>(QueueOption.REPLACE), options)
     }
 
     @Test

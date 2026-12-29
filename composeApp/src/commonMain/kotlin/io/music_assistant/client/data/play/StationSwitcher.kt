@@ -17,7 +17,8 @@ import kotlin.time.TimeSource
 
 /**
  * Next and Previous while a radio station plays: the next or previous favorite station by name,
- * as on a car radio. A stream has no next song, and the queue behind it holds whatever was left.
+ * as on a car radio. A stream has no next song. The station replaces the queue, as a tap on it does:
+ * the server goes on to the next item when a station sends no sound, and that must not be old music.
  */
 class StationSwitcher(
     private val scope: CoroutineScope,
@@ -70,7 +71,7 @@ class StationSwitcher(
                     log.i { "Station $name -> ${station.displayName}" }
                     val passed = pending?.let { it.passed + listOfNotNull(it.to.uri) }.orEmpty() + from
                     last = Switch(queueId, passed, station, timeSource.markNow())
-                    play(PlayRequest(queueId, listOf(media), QueueOption.PLAY))
+                    play(PlayRequest(queueId, listOf(media), QueueOption.REPLACE))
                 }
             }
         }

@@ -79,9 +79,10 @@ class PlayerFactory(
         val songTiming = timing.takeIf { clientMediaType == MediaType.RADIO }
         // Its cover is one the server found for the number, so the station's own takes its place.
         val stationName = album?.takeIf { clientMediaType == MediaType.RADIO && it.isNotBlank() && hasNumberForTitle() }
+        val song = songInTitle().takeIf { clientMediaType == MediaType.RADIO }
         PlayerMedia(
-            title = stationName ?: title,
-            artist = artist.takeIf { stationName == null },
+            title = stationName ?: song?.title ?: title,
+            artist = (song?.artist ?: artist).takeIf { stationName == null },
             album = album.takeIf { stationName == null },
             imageUrl = imageUrl?.takeIf { stationName == null }?.let(apiClient::rebaseServerImageUrl),
             // A radio stream has a duration only for a song it reports its position in.
@@ -105,6 +106,20 @@ class PlayerFactory(
         return artist.orEmpty().trim().all(Char::isDigit)
     }
 
+    private class Song(val artist: String?, val title: String)
+
+    /**
+     * Some stations send "ARTIST / TITLE" as the title. The server only takes "ARTIST - TITLE" apart,
+     * so it names no artist. The same text on both sides (a jingle) is a title alone.
+     */
+    private fun ServerPlayerMedia.songInTitle(): Song? {
+        if (!artist.isNullOrBlank()) return null
+        val parts = title.orEmpty().split(ARTIST_TITLE_MARK, limit = 2).map(String::trim)
+        if (parts.size < 2 || parts.any(String::isEmpty)) return null
+        val (first, second) = parts
+        return Song(artist = first.takeUnless { it.equals(second, ignoreCase = true) }, title = second)
+    }
+
     private fun ServerPlayerMedia.timing(): SongTiming? {
         val songDuration = duration?.takeIf { it > 0 } ?: return null
         val elapsed = elapsedTime ?: return null
@@ -114,5 +129,6 @@ class PlayerFactory(
 
     private companion object {
         const val PLAYER_CONTROL_NONE = "none"
+        const val ARTIST_TITLE_MARK = " / "
     }
 }
